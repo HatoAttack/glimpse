@@ -9,6 +9,12 @@ public sealed record AppSettings
     /// <summary>ホームフォルダ（未設定なら null = ピクチャ）</summary>
     public string? HomeFolder { get; init; }
 
+    /// <summary>お気に入りのフォルダ（登録した順。先頭から 9 つは Ctrl+1〜9。最大 Navigation.FavoriteFolders.Max 件。null ならまだ無い）</summary>
+    public IReadOnlyList<string>? Favorites { get; init; }
+
+    /// <summary>「PowerShell で開く」で使うもの（"powershell" / "wt"。null は既定 = PowerShell 7、無ければ Windows PowerShell）</summary>
+    public string? Terminal { get; init; }
+
     /// <summary>起動時にホームではなく前回終了したときのフォルダを開く（null は既定 = ホームを開く）</summary>
     public bool? OpenLastFolder { get; init; }
 
