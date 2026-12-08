@@ -117,6 +117,9 @@ public class MainForm : Form, ICommandHost, ISettingsAccess
     // 「PowerShell の開き方」の選択肢
     private readonly List<(ToolStripMenuItem Item, TerminalKind Kind)> _terminalItems = new();
 
+    // お気に入りを開くたびに増やす（あるかどうかを確かめている間に、別のフォルダを選んだら開かない）
+    private int _favoriteOpenVersion;
+
     /// <summary>お気に入りのフォルダ（登録した順）</summary>
     private IReadOnlyList<string> Favorites => _settings.Favorites ?? Array.Empty<string>();
 
@@ -172,13 +175,13 @@ public class MainForm : Form, ICommandHost, ISettingsAccess
         _tree.MouseDown += OnMouseBackForward;
         _tree.FolderSelected += async (_, path) =>
         {
-            // 見つからないお気に入り（薄い色）は、エラーの画面ではなくお知らせで伝えて、ツリーの選択を今のフォルダに戻す
-            if (FavoriteFolders.Contains(Favorites, path) && !Directory.Exists(path))
+            // お気に入りは、見つからなければエラーの画面ではなくお知らせで伝える（あるかどうかは別スレッドで確かめる）
+            if (FavoriteFolders.Contains(Favorites, path))
             {
                 await OpenFavoriteAsync(path);
-                if (_folder != null) await _tree.RevealAsync(_folder);
                 return;
             }
+            _favoriteOpenVersion++; // 確かめている途中のお気に入りより後に選んだので、そちらを開く
             await LoadFolderAsync(path);
         };
         // フォルダのタイル・ツリーのフォルダへのドロップで移動 / コピー（エクスプローラーからのドロップも）
@@ -1082,12 +1085,20 @@ public class MainForm : Form, ICommandHost, ISettingsAccess
         items.Add(_removeFavoriteItem);
     }
 
+    /// <summary>
+    /// お気に入りを開く。見つからなければお知らせで伝え、ツリーの選択を今のフォルダに戻す。
+    /// あるかどうかは別スレッドで確かめる（つながっていないネットワーク上のフォルダ・ドライブは、確かめるだけで長く待たされることがあるので）
+    /// </summary>
     private async Task OpenFavoriteAsync(string folder)
     {
-        if (!Directory.Exists(folder))
+        int version = ++_favoriteOpenVersion;
+        bool exists = await Task.Run(() => Directory.Exists(folder));
+        if (version != _favoriteOpenVersion) return; // 確かめている間に、ほかのお気に入り・ツリーのフォルダを選んだ（後から選んだほうを開く）
+        if (!exists)
         {
             System.Media.SystemSounds.Beep.Play();
             Notify($"お気に入りのフォルダが見つかりません（移動・削除された可能性があります）: {folder}");
+            if (_folder != null) await _tree.RevealAsync(_folder);
             return;
         }
         if (_address.Focused)
