@@ -188,5 +188,28 @@ static class NavigationTests
               && recent.RecentDestinations[0] == @"c:\F5" && recent.RecentDestinations.Count(f => f.Equals(@"C:\f5", StringComparison.OrdinalIgnoreCase)) == 1
               && recent.RecentDestinations[1] == @"C:\f11",
             "最近の移動先: 新しい順・同じものは 1 つ・上限 10 件");
+
+        // ---- お気に入り ----
+        var fav = FavoriteFolders.Add(null, @"C:\写真\")!;
+        fav = FavoriteFolders.Add(fav, @"D:\仕事")!;
+        fav = FavoriteFolders.Add(fav, @"E:\")!;
+        check(fav.SequenceEqual(new[] { @"C:\写真", @"D:\仕事", @"E:\" }), "お気に入り: 登録した順に末尾へ（末尾の区切りは外す。ドライブのルートはそのまま）");
+        check(FavoriteFolders.Add(fav, @"c:\写真") == null && FavoriteFolders.Contains(fav, @"C:\写真\") && FavoriteFolders.IndexOf(fav, @"d:\仕事") == 1,
+            "お気に入り: 同じフォルダ（大文字小文字・末尾の区切りは無視）は 2 つ入れない");
+        check(FavoriteFolders.Move(fav, @"E:\", -1)!.SequenceEqual(new[] { @"C:\写真", @"E:\", @"D:\仕事" })
+              && FavoriteFolders.Move(fav, @"C:\写真", -1) == null && FavoriteFolders.Move(fav, @"E:\", +1) == null
+              && FavoriteFolders.Move(fav, @"C:\無い", +1) == null,
+            "お気に入り: 上へ / 下へ（端より先・入っていないものは動かさない）");
+        check(FavoriteFolders.Remove(fav, @"D:\仕事\")!.SequenceEqual(new[] { @"C:\写真", @"E:\" }) && FavoriteFolders.Remove(fav, @"C:\無い") == null,
+            "お気に入り: 外す（入っていなければ null）");
+        check(FavoriteFolders.Retarget(fav, @"C:\写真", @"C:\画像")!.SequenceEqual(new[] { @"C:\画像", @"D:\仕事", @"E:\" })
+              && FavoriteFolders.Retarget(new[] { @"C:\写真\2024" }, @"C:\写真", @"C:\画像")!.Single() == @"C:\画像\2024"
+              && FavoriteFolders.Retarget(fav, @"C:\写", @"C:\x") == null,
+            "お気に入り: フォルダー名の変更で付け替える（自分自身と中。関係なければ null）");
+        var full = Enumerable.Range(0, FavoriteFolders.Max).Select(i => $@"C:\f{i}").ToList();
+        check(FavoriteFolders.Add(full, @"C:\もう1つ") == null, $"お気に入り: 上限（{FavoriteFolders.Max} 件）を超えては入れない");
+        check(FavoriteFolders.Label(@"C:\写真\旅行\") == "旅行" && FavoriteFolders.Label(@"E:\") == @"E:\", "お気に入り: 名前はフォルダ名（ドライブはパスのまま）");
+        store.Save(new ImageViewer.Core.Settings.AppSettings { Favorites = fav, Terminal = "wt" });
+        check(store.Load() is { Favorites: { Count: 3 } loaded, Terminal: "wt" } && loaded.SequenceEqual(fav), "お気に入りと PowerShell の開き方を保存して読める");
     }
 }

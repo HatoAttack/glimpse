@@ -130,6 +130,10 @@ Directory.Delete(dir, true);
 JumpTests.Run(Check, dir);
 Directory.Delete(dir, true);
 
+// ---- PowerShell で開く ----
+TerminalTests.Run(Check, dir);
+Directory.Delete(dir, true);
+
 // ---- ZIP の中を見る ----
 Directory.CreateDirectory(dir);
 ArchiveTests.Run(Check, dir);

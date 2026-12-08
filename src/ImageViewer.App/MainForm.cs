@@ -16,6 +16,7 @@ using ImageViewer.Core.Navigation;
 using ImageViewer.Core.Ordering;
 using ImageViewer.Core.Rename;
 using ImageViewer.Core.Settings;
+using ImageViewer.Core.Terminal;
 using ImageViewer.Core.Thumbnails;
 using ImageViewer.Core.Updates;
 // .NET 10 の WinForms には古い System.Windows.Forms.ToolBar もあるので、自前のツールバーを指す
@@ -109,6 +110,16 @@ public class MainForm : Form, ICommandHost, ISettingsAccess
     private readonly SettingsStore _settingsStore = SettingsStore.CreateDefault();
     private AppSettings _settings;
 
+    // お気に入り（☰ → 移動 → お気に入り。中身は BuildFavoritesMenu で作り直す）
+    private readonly ToolStripMenuItem _favoritesMenu = new("お気に入り(&V)");
+    private readonly ToolStripMenuItem _addFavoriteItem = new("今のフォルダをお気に入りに追加(&A)");
+    private readonly ToolStripMenuItem _removeFavoriteItem = new("今のフォルダをお気に入りから外す(&R)");
+    // 「PowerShell の開き方」の選択肢
+    private readonly List<(ToolStripMenuItem Item, TerminalKind Kind)> _terminalItems = new();
+
+    /// <summary>お気に入りのフォルダ（登録した順）</summary>
+    private IReadOnlyList<string> Favorites => _settings.Favorites ?? Array.Empty<string>();
+
     /// <summary>ホームフォルダ（設定したフォルダが無ければピクチャ）</summary>
     private string HomeFolder =>
         _settings.HomeFolder is string h && Directory.Exists(h) ? h : Environment.GetFolderPath(Environment.SpecialFolder.MyPictures);
@@ -135,7 +146,7 @@ public class MainForm : Form, ICommandHost, ISettingsAccess
         ApplyListingSettings();
         RegisterCommands();
         _addressBox = new AddressBox(_address);
-        _jumper = new JumpController(this, _address, _addressBox, this, () => _folder, FindCommands);
+        _jumper = new JumpController(this, _address, _addressBox, this, () => _folder, () => Favorites, FindCommands);
         // 開いているフォルダの外での変化（削除・追加・編集）を見張り、落ち着いたら読み直す
         _watcher = new FolderWatcher(this);
         _watcher.Changed += async (_, folder) => await OnFolderChangedAsync(folder);
@@ -159,7 +170,17 @@ public class MainForm : Form, ICommandHost, ISettingsAccess
         _grid.FolderActivated += async (_, dir) => await LoadFolderAsync(dir.FullName);
         _grid.MouseDown += OnMouseBackForward;
         _tree.MouseDown += OnMouseBackForward;
-        _tree.FolderSelected += async (_, path) => await LoadFolderAsync(path);
+        _tree.FolderSelected += async (_, path) =>
+        {
+            // 見つからないお気に入り（薄い色）は、エラーの画面ではなくお知らせで伝えて、ツリーの選択を今のフォルダに戻す
+            if (FavoriteFolders.Contains(Favorites, path) && !Directory.Exists(path))
+            {
+                await OpenFavoriteAsync(path);
+                if (_folder != null) await _tree.RevealAsync(_folder);
+                return;
+            }
+            await LoadFolderAsync(path);
+        };
         // フォルダのタイル・ツリーのフォルダへのドロップで移動 / コピー（エクスプローラーからのドロップも）
         _grid.FilesDroppedOnFolder += async (_, drop) => await TransferDroppedAsync(drop);
         _tree.FilesDroppedOnFolder += async (_, drop) => await TransferDroppedAsync(drop);
@@ -246,6 +267,8 @@ public class MainForm : Form, ICommandHost, ISettingsAccess
         UpdateNavigationState();
         Activated += (_, _) => UpdateCommandEnabled(); // エクスプローラーでコピーしてから戻ってきたら貼り付けられるように
         _tree.SetHome(HomeFolder);
+        _tree.SetFavorites(Favorites);
+        SetUpTreeMenu();
         SetUpJump();
         // 起動時は指定のフォルダ、無ければ前回のフォルダ（そう設定していて、まだあれば）、無ければホーム（未設定・見つからなければピクチャ）を開く
         // 前回のフォルダが ZIP（の中）なら、ここでは ZIP があるかだけを見る（中の目次を読むと大きな ZIP でウィンドウが出るのが遅れる）
@@ -703,6 +726,7 @@ public class MainForm : Form, ICommandHost, ISettingsAccess
         _history.Retarget(oldPath, newPath);
         _jumper.Service.FolderRenamed(oldPath, newPath);
         if (_settings.HomeFolder is string home && FolderListing.Retarget(home, oldPath, newPath) is string newHome) SetHome(newHome);
+        if (FavoriteFolders.Retarget(Favorites, oldPath, newPath) is { } favorites) UpdateFavorites(favorites);
         await LoadFolderAsync(_folder, NavKind.Reload);
         _grid.SelectPath(newPath);
         Notify(zip ? $"名前を変更しました: {oldName} → {newName}" : $"フォルダー名を変更しました: {oldName} → {newName}");
@@ -987,6 +1011,217 @@ public class MainForm : Form, ICommandHost, ISettingsAccess
         if (dlg.ShowDialog(this) == DialogResult.OK) SetHome(dlg.SelectedPath);
     }
 
+    // ---- お気に入り ----
+
+    private void AddFavorite(string? folder)
+    {
+        if (folder == null) return;
+        if (ArchivePath.IsArchiveFolder(folder))
+        {
+            Notify("ZIP の中はお気に入りにできません");
+            return;
+        }
+        if (FavoriteFolders.Contains(Favorites, folder))
+        {
+            Notify($"もうお気に入りに入っています: {folder}");
+            return;
+        }
+        if (FavoriteFolders.Add(Favorites, folder) is not { } favorites)
+        {
+            Notify($"お気に入りは {FavoriteFolders.Max} 件までです（使わないものを外してから追加してください）");
+            return;
+        }
+        UpdateFavorites(favorites);
+        Notify(favorites.Count <= FavoriteFolders.ShortcutCount
+            ? $"お気に入りに追加しました（Ctrl+{favorites.Count} で開けます）: {folder}"
+            : $"お気に入りに追加しました: {folder}");
+    }
+
+    private void RemoveFavorite(string folder)
+    {
+        if (FavoriteFolders.Remove(Favorites, folder) is not { } favorites) return;
+        UpdateFavorites(favorites);
+        Notify($"お気に入りから外しました: {folder}");
+    }
+
+    private void MoveFavorite(string folder, int delta)
+    {
+        if (FavoriteFolders.Move(Favorites, folder, delta) is { } favorites) UpdateFavorites(favorites);
+    }
+
+    /// <summary>お気に入りを保存して、ツリー・☰ メニューに出しているものを作り直す</summary>
+    private void UpdateFavorites(IReadOnlyList<string> favorites)
+    {
+        ((ISettingsAccess)this).UpdateSettings(s => s with { Favorites = favorites.Count > 0 ? favorites : null });
+        _tree.SetFavorites(Favorites);
+        if (_folder != null) _ = _tree.RevealAsync(_folder); // 今のフォルダがお気に入りの中なら、そちら側で選び直す
+        BuildFavoritesMenu();
+    }
+
+    /// <summary>☰ → 移動 → お気に入り の中身（登録した順。先頭から 9 つは Ctrl+1〜9）</summary>
+    private void BuildFavoritesMenu()
+    {
+        var items = _favoritesMenu.DropDownItems;
+        items.Clear();
+        var favorites = Favorites;
+        if (favorites.Count == 0)
+            items.Add(new ToolStripMenuItem("（お気に入りはまだありません）") { Enabled = false });
+        for (int i = 0; i < favorites.Count; i++)
+        {
+            string folder = favorites[i];
+            string label = FavoriteFolders.Label(folder).Replace("&", "&&"); // & をアクセスキーの印にしない
+            bool shortcut = i < FavoriteFolders.ShortcutCount;
+            items.Add(new ToolStripMenuItem(shortcut ? $"&{i + 1}  {label}" : label, null, async (_, _) => await OpenFavoriteAsync(folder))
+            {
+                ShortcutKeyDisplayString = shortcut ? $"Ctrl+{i + 1}" : null,
+                ToolTipText = folder,
+            });
+        }
+        items.Add(new ToolStripSeparator());
+        items.Add(_addFavoriteItem);
+        items.Add(_removeFavoriteItem);
+    }
+
+    private async Task OpenFavoriteAsync(string folder)
+    {
+        if (!Directory.Exists(folder))
+        {
+            System.Media.SystemSounds.Beep.Play();
+            Notify($"お気に入りのフォルダが見つかりません（移動・削除された可能性があります）: {folder}");
+            return;
+        }
+        if (_address.Focused)
+        {
+            _jumper.Hide();
+            _grid.Focus(); // 先にフォーカスを移しておくと、読み込み後にアドレスバーが移動先のパスに更新される
+        }
+        await LoadFolderAsync(folder);
+    }
+
+    /// <summary>Ctrl+1〜9（テンキーも）なら、開くお気に入りの番号（0 から）</summary>
+    private static int? FavoriteShortcutIndex(Keys keyData)
+    {
+        if ((keyData & Keys.Modifiers) != Keys.Control) return null;
+        var key = keyData & Keys.KeyCode;
+        if (key is >= Keys.D1 and <= Keys.D9) return key - Keys.D1;
+        if (key is >= Keys.NumPad1 and <= Keys.NumPad9) return key - Keys.NumPad1;
+        return null;
+    }
+
+    /// <summary>フォルダツリーの右クリックメニュー（お気に入りの追加・外す・並べ替えと、PowerShell で開く）</summary>
+    private void SetUpTreeMenu()
+    {
+        string? target = null;
+        var add = new ToolStripMenuItem("お気に入りに追加", null, (_, _) => AddFavorite(target));
+        var remove = new ToolStripMenuItem("お気に入りから外す", null, (_, _) =>
+        {
+            if (target != null) RemoveFavorite(target);
+        });
+        var up = new ToolStripMenuItem("お気に入りの中で上へ", null, (_, _) =>
+        {
+            if (target != null) MoveFavorite(target, -1);
+        });
+        var down = new ToolStripMenuItem("お気に入りの中で下へ", null, (_, _) =>
+        {
+            if (target != null) MoveFavorite(target, +1);
+        });
+        var terminal = new ToolStripMenuItem("PowerShell で開く", null, (_, _) => OpenTerminal(target));
+        var menu = new ContextMenuStrip();
+        menu.Items.AddRange(new ToolStripItem[] { add, remove, up, down, new ToolStripSeparator(), terminal });
+        menu.Opening += (_, e) =>
+        {
+            target = _tree.TakeMenuTarget();
+            if (target == null)
+            {
+                e.Cancel = true; // フォルダの無い所（読み込み中の印・余白）
+                return;
+            }
+            int index = FavoriteFolders.IndexOf(Favorites, target);
+            add.Visible = index < 0;
+            remove.Visible = up.Visible = down.Visible = index >= 0;
+            up.Enabled = index > 0;
+            down.Enabled = index >= 0 && index < Favorites.Count - 1;
+        };
+        _tree.ContextMenuStrip = menu;
+    }
+
+    // ---- PowerShell で開く ----
+
+    /// <summary>「PowerShell の開き方」: PowerShell 7・Windows PowerShell・Windows Terminal から選ぶ（設定に覚える）</summary>
+    private ToolStripMenuItem BuildTerminalMenu()
+    {
+        var menu = new ToolStripMenuItem("PowerShell の開き方(&W)");
+        var current = TerminalLauncher.Parse(_settings.Terminal);
+        foreach (var kind in TerminalLauncher.All)
+        {
+            var item = new ToolStripMenuItem(TerminalLabel(kind), null, (_, _) => SetTerminal(kind)) { Checked = kind == current };
+            _terminalItems.Add((item, kind));
+            menu.DropDownItems.Add(item);
+        }
+        // 入っているかは開くたびに確かめる（後から入れたり外したりできるので）
+        menu.DropDownOpening += (_, _) =>
+        {
+            foreach (var (item, kind) in _terminalItems)
+                item.Text = TerminalLauncher.Find(kind) == null ? $"{TerminalLabel(kind)}（見つかりません）" : TerminalLabel(kind);
+        };
+        return menu;
+    }
+
+    private static string TerminalLabel(TerminalKind kind) => kind switch
+    {
+        TerminalKind.PowerShell7 => "PowerShell 7（無ければ Windows PowerShell）",
+        TerminalKind.WindowsTerminal => "Windows Terminal（既定のプロファイル）",
+        _ => TerminalLauncher.DisplayName(kind),
+    };
+
+    private void SetTerminal(TerminalKind kind)
+    {
+        foreach (var (item, k) in _terminalItems) item.Checked = k == kind;
+        ((ISettingsAccess)this).UpdateSettings(s => s with { Terminal = TerminalLauncher.ToSetting(kind) });
+        Notify(TerminalLauncher.Find(kind) == null
+            ? $"PowerShell で開くときは {TerminalLauncher.DisplayName(kind)} を使います（今は見つからないので、代わりのもので開きます）"
+            : $"PowerShell で開くときは {TerminalLauncher.DisplayName(kind)} を使います");
+    }
+
+    /// <summary>フォルダで PowerShell（選んだもの）を開く。ZIP の中なら、その ZIP があるフォルダで開く</summary>
+    private void OpenTerminal(string? folder)
+    {
+        if (folder == null) return;
+        var preferred = TerminalLauncher.Parse(_settings.Terminal);
+        if (TerminalLauncher.Plan(preferred, folder, TerminalLauncher.Find) is not { } start)
+        {
+            Notify("PowerShell が見つかりません");
+            return;
+        }
+        if (!Directory.Exists(start.WorkingDirectory))
+        {
+            Notify($"フォルダが見つかりません: {start.WorkingDirectory}");
+            return;
+        }
+        const int ErrorCancelled = 1223;
+        var info = new System.Diagnostics.ProcessStartInfo(start.FileName, start.Arguments)
+        {
+            UseShellExecute = true,
+            WorkingDirectory = start.WorkingDirectory,
+        };
+        try
+        {
+            System.Diagnostics.Process.Start(info)?.Dispose();
+        }
+        catch (System.ComponentModel.Win32Exception ex) when (ex.NativeErrorCode == ErrorCancelled)
+        {
+            return; // 確認の画面でやめた
+        }
+        catch (Exception ex) when (ex is System.ComponentModel.Win32Exception or InvalidOperationException)
+        {
+            Notify($"{TerminalLauncher.DisplayName(start.Kind)} を開けませんでした（{ex.Message}）");
+            return;
+        }
+        // 既定（PowerShell 7）のまま Windows PowerShell で開いたときは、毎回知らせない（PowerShell 7 を入れていない人が多いので）
+        if (start.FellBack && _settings.Terminal != null)
+            Notify($"{TerminalLauncher.DisplayName(preferred)} が見つからないので、{TerminalLauncher.DisplayName(start.Kind)} で開きました");
+    }
+
     // 戻る / 進むは履歴を動かしてから読みに行くので、保存していない補正の確認は履歴を動かす前にする（やめたら履歴もそのまま）
     private async Task GoBackAsync()
     {
@@ -1048,6 +1283,16 @@ public class MainForm : Form, ICommandHost, ISettingsAccess
         if (keyData == Keys.F10)
         {
             ShowMainMenu(selectFirst: true);
+            return true;
+        }
+        // Ctrl+1〜9: お気に入りの 1〜9 番目を開く（並びが変わるので、メニューの項目ではなくここで振り分ける）
+        if (FavoriteShortcutIndex(keyData) is int n)
+        {
+            var favorites = Favorites;
+            if (n < favorites.Count) _ = OpenFavoriteAsync(favorites[n]);
+            else Notify(favorites.Count == 0
+                ? "お気に入りはまだありません（☰ → 移動 → お気に入り、またはフォルダツリーの右クリックで追加）"
+                : $"お気に入りの {n + 1} 番目はまだありません（今は {favorites.Count} 件）");
             return true;
         }
         if (_menuShortcuts.TryGetValue(keyData, out var item))
@@ -1408,6 +1653,10 @@ public class MainForm : Form, ICommandHost, ISettingsAccess
         fileMenu.DropDownItems.Add(RenameFolderItem("フォルダー名の変更(&M)..."));
         fileMenu.DropDownItems.Add(new ToolStripMenuItem("再読み込み(&R)", null,
             (_, _) => RequestRefresh()) { ShortcutKeys = Keys.F5 });
+        fileMenu.DropDownItems.Add(new ToolStripSeparator());
+        fileMenu.DropDownItems.Add(new ToolStripMenuItem("PowerShell で開く(&P)", null,
+            (_, _) => OpenTerminal(_folder)) { ShortcutKeys = Keys.Control | Keys.T });
+        fileMenu.DropDownItems.Add(BuildTerminalMenu());
         menu.Items.Add(fileMenu);
 
         var editMenu = new ToolStripMenuItem("編集(&E)");
@@ -1478,6 +1727,14 @@ public class MainForm : Form, ICommandHost, ISettingsAccess
     /// <summary>移動メニュー</summary>
     private ToolStripMenuItem BuildGoMenu()
     {
+        _addFavoriteItem.Click += (_, _) => AddFavorite(_folder);
+        _removeFavoriteItem.Click += (_, _) =>
+        {
+            if (_folder != null) RemoveFavorite(_folder);
+        };
+        _favoritesMenu.DropDownOpening += (_, _) => UpdateCommandEnabled();
+        BuildFavoritesMenu();
+
         var go = new ToolStripMenuItem("移動(&G)");
         _backItem = new ToolStripMenuItem("戻る(&B)", null, async (_, _) => await GoBackAsync()) { ShortcutKeys = Keys.Alt | Keys.Left };
         _forwardItem = new ToolStripMenuItem("進む(&F)", null, async (_, _) => await GoForwardAsync()) { ShortcutKeys = Keys.Alt | Keys.Right };
@@ -1497,6 +1754,8 @@ public class MainForm : Form, ICommandHost, ISettingsAccess
             }),
             new ToolStripMenuItem("ホームフォルダを選ぶ(&C)...", null, (_, _) => ChooseHome()),
             openLast,
+            new ToolStripSeparator(),
+            _favoritesMenu,
             new ToolStripSeparator(),
             new ToolStripMenuItem("アドレスバーに入力(&A)", null, (_, _) => _addressBox.BeginEdit()) { ShortcutKeys = Keys.Control | Keys.L },
             new ToolStripMenuItem("フォルダへジャンプ(&J)", null, (_, _) => StartJump()) { ShortcutKeys = Keys.Control | Keys.J },
@@ -1647,8 +1906,9 @@ public class MainForm : Form, ICommandHost, ISettingsAccess
         // フォルダーの操作は使えるときだけ出す
         var newFolder = NewFolderItem(new ToolStripMenuItem("新しいフォルダー...") { ShortcutKeyDisplayString = "Ctrl+N" });
         var renameFolder = RenameFolderItem("フォルダー名の変更...");
+        var terminal = new ToolStripMenuItem("ここで PowerShell を開く", null, (_, _) => OpenTerminal(_folder)) { ShortcutKeyDisplayString = "Ctrl+T" };
         var folderSeparator = new ToolStripSeparator();
-        _contextMenu.Items.AddRange(new ToolStripItem[] { newFolder, renameFolder, folderSeparator });
+        _contextMenu.Items.AddRange(new ToolStripItem[] { newFolder, renameFolder, terminal, folderSeparator });
 
         var checkMenu = new ToolStripMenuItem("チェック");
         checkMenu.DropDownItems.Add(new ToolStripMenuItem("チェックを付ける", null, (_, _) => _grid.SetMarkOnSelected(true))
@@ -1681,7 +1941,7 @@ public class MainForm : Form, ICommandHost, ISettingsAccess
         {
             UpdateCommandEnabled();
             // 新しいフォルダーは画像を選んでいないとき、フォルダー名の変更はフォルダーを 1 つだけ選んでいるときだけ出す
-            newFolder.Visible = _grid.SelectedImages.Count == 0;
+            newFolder.Visible = terminal.Visible = _grid.SelectedImages.Count == 0;
             renameFolder.Visible = SelectedSingleFolder() != null;
             folderSeparator.Visible = newFolder.Visible || renameFolder.Visible;
             rotateMenu.Enabled = rotateMenu.DropDownItems.Cast<ToolStripItem>().Any(i => i.Enabled);
@@ -1741,6 +2001,9 @@ public class MainForm : Form, ICommandHost, ISettingsAccess
         bool oneFolder = SelectedSingleFolder() != null && !_inArchive;
         foreach (var item in _renameFolderItems) item.Enabled = oneFolder;
         foreach (var item in _newFolderItems) item.Enabled = _folder != null && !_inArchive;
+        bool favorite = _folder != null && FavoriteFolders.Contains(Favorites, _folder);
+        _addFavoriteItem.Enabled = _folder != null && !_inArchive && !favorite;
+        _removeFavoriteItem.Enabled = favorite;
     }
 
     private const string ArchiveReadOnlyMessage = "ZIP の中は見るだけです（コピー・フォルダーへコピーはできます）";

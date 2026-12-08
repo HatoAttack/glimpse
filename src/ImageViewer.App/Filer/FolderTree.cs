@@ -1,7 +1,7 @@
 // 左側のフォルダツリー
 // - 子フォルダは、そのノードを開いたときに初めて（別スレッドで）読む。起動時に全部は読まないので軽い
-// - ルートは よく使うフォルダ（デスクトップ・ピクチャ等）＋ ローカルのドライブ。
-//   ネットワークドライブは応答待ちで固まる原因になるので出さない（アドレスバーからは開ける）
+// - ルートは ホーム ＋ お気に入り（★。登録した順）＋ よく使うフォルダ（デスクトップ・ピクチャ等）＋ ローカルのドライブ。
+//   ネットワークドライブは応答待ちで固まる原因になるので出さない（アドレスバーからは開ける。お気に入りにしたものは出す）
 using System.Runtime.InteropServices;
 using ImageViewer.App.Commands;
 using ImageViewer.App.Theming;
@@ -16,6 +16,10 @@ public sealed class FolderTree : TreeView
     private bool _suppressSelect;
     private int _revealVersion;
     private TreeNode? _homeNode;
+    private readonly List<TreeNode> _favoriteNodes = new();
+    private int _favoritesVersion;
+    // 右クリックしたノード（右クリックメニューの対象。キーで開いたメニューなら選択中のノード）
+    private (bool ByMouse, TreeNode? Node) _menuTarget;
 
     /// <summary>ユーザーがツリーでフォルダを選んだ（マウスは即時、キー操作は少し待ってから）</summary>
     public event EventHandler<string>? FolderSelected;
@@ -38,6 +42,7 @@ public sealed class FolderTree : TreeView
         ItemHeight = LogicalToDeviceUnits(26);
         BackColor = Theme.Current.Background;
         ForeColor = Theme.Current.Text;
+        ShowNodeToolTips = true; // お気に入りは名前だけを出すので、フルパスはツールチップで
         _keyboardDelay.Tick += (_, _) =>
         {
             _keyboardDelay.Stop();
@@ -105,6 +110,59 @@ public sealed class FolderTree : TreeView
         Nodes.Insert(0, node);
         _homeNode = node;
         EndUpdate();
+    }
+
+    /// <summary>
+    /// ホームの次に、お気に入りのフォルダを登録した順に出す（変更されたら差し替える）。
+    /// 見つからないもの（移動・削除した、つながっていないドライブ）は薄い色にする。あるかどうかは別スレッドで確かめる
+    /// （ネットワーク上のフォルダは確かめるのに時間がかかることがあるので）
+    /// </summary>
+    public void SetFavorites(IReadOnlyList<string> favorites)
+    {
+        int version = ++_favoritesVersion;
+        BeginUpdate();
+        foreach (var old in _favoriteNodes) Nodes.Remove(old);
+        _favoriteNodes.Clear();
+        int at = _homeNode != null ? _homeNode.Index + 1 : 0;
+        foreach (var path in favorites)
+        {
+            var node = MakeNode($"★ {FavoriteFolders.Label(path)}", path);
+            node.ToolTipText = path;
+            Nodes.Insert(at++, node);
+            _favoriteNodes.Add(node);
+        }
+        EndUpdate();
+        if (favorites.Count == 0) return;
+
+        _ = MarkMissingFavoritesAsync(_favoriteNodes.ToList(), version);
+    }
+
+    private async Task MarkMissingFavoritesAsync(List<TreeNode> nodes, int version)
+    {
+        var paths = nodes.Select(n => (string)n.Tag!).ToList();
+        var exists = await Task.Run(() => paths.Select(Directory.Exists).ToList());
+        if (version != _favoritesVersion || IsDisposed) return; // その間にお気に入りが変わった
+        for (int i = 0; i < nodes.Count; i++)
+        {
+            if (exists[i]) continue;
+            nodes[i].ForeColor = SystemColors.GrayText;
+            nodes[i].ToolTipText = $"{paths[i]}（見つかりません）";
+            nodes[i].Nodes.Clear(); // 開いても中は無い
+        }
+    }
+
+    /// <summary>右クリックメニューの対象のフォルダ（右クリックした所にフォルダが無ければ null）。メニューを開くときに 1 回だけ読む</summary>
+    public string? TakeMenuTarget()
+    {
+        var (byMouse, node) = _menuTarget;
+        _menuTarget = default;
+        return (byMouse ? node : SelectedNode)?.Tag as string;
+    }
+
+    protected override void OnMouseDown(MouseEventArgs e)
+    {
+        base.OnMouseDown(e);
+        if (e.Button == MouseButtons.Right) _menuTarget = (true, GetNodeAt(e.Location));
     }
 
     /// <summary>ダウンロードフォルダ（場所を変えている人もいるので既知フォルダの API で取る）</summary>
