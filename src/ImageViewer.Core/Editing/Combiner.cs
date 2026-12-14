@@ -28,6 +28,10 @@ public sealed record CombineOptions
     public int Padding { get; init; }
     public string Background { get; init; } = "#ffffff";
     public bool Transparent { get; init; }
+    /// <summary>画像と画像の境目に引く線の太さ（px、0 は引かない）。線は画像に重ねず、線の幅ぶん間を空けて、間隔はその両側に半分ずつ</summary>
+    public int LineWidth { get; init; }
+    /// <summary>境目の線の色（"#RRGGBB"）</summary>
+    public string LineColor { get; init; } = "#000000";
     /// <summary>保存形式（Keep は使わず PNG 扱い）</summary>
     public OutputFormat Format { get; init; } = OutputFormat.Png;
 
@@ -40,11 +44,12 @@ public sealed record CombineOptions
         TargetPx = Math.Max(1, (int)Math.Round(TargetPx * scale)),
         Spacing = (int)Math.Round(Spacing * scale),
         Padding = (int)Math.Round(Padding * scale),
+        LineWidth = LineWidth > 0 ? Math.Max(1, (int)Math.Round(LineWidth * scale)) : 0, // 縮めても消えないように
     };
 }
 
-/// <summary>連結の配置: 全体の大きさと、各画像を置く位置と大きさ（画素は扱わない）</summary>
-public sealed record CombineLayoutResult(SKSizeI Canvas, IReadOnlyList<SKRectI> Places);
+/// <summary>連結の配置: 全体の大きさと、各画像を置く位置と大きさ、境目の線を引く場所（画素は扱わない）</summary>
+public sealed record CombineLayoutResult(SKSizeI Canvas, IReadOnlyList<SKRectI> Places, IReadOnlyList<SKRectI> Lines);
 
 public static class Combiner
 {
@@ -148,8 +153,12 @@ public static class Combiner
     public static CombineLayoutResult Layout(IReadOnlyList<SKSizeI> sizes, CombineOptions options)
     {
         if (sizes.Count == 0) throw new ArgumentException("画像がありません");
-        int spacing = Math.Max(0, options.Spacing), padding = Math.Max(0, options.Padding);
+        int padding = Math.Max(0, options.Padding);
+        int line = Math.Max(0, options.LineWidth);
+        int spacing = Math.Max(0, options.Spacing) + line; // 画像と画像の間（線の幅を含む）
+        int lineOffset = Math.Max(0, options.Spacing) / 2;  // 前の画像の端から線までの距離
         var places = new List<SKRectI>(sizes.Count);
+        var lines = new List<SKRectI>();
 
         if (options.Layout == CombineLayout.Grid)
         {
@@ -168,7 +177,16 @@ public static class Combiner
                 int r = i / columns, c = i % columns;
                 places.Add(SKRectI.Create(padding + c * (cw + spacing) + (cw - w) / 2, padding + r * (ch + spacing) + (ch - h) / 2, w, h));
             }
-            return new(new SKSizeI(columns * cw + spacing * (columns - 1) + 2 * padding, rows * ch + spacing * (rows - 1) + 2 * padding), places);
+            int gridW = columns * cw + spacing * (columns - 1), gridH = rows * ch + spacing * (rows - 1);
+            if (line > 0)
+            {
+                // 列の間は縦の線、行の間は横の線を、並べた範囲の端から端まで引く
+                for (int c = 1; c < columns; c++)
+                    lines.Add(SKRectI.Create(padding + c * cw + (c - 1) * spacing + lineOffset, padding, line, gridH));
+                for (int r = 1; r < rows; r++)
+                    lines.Add(SKRectI.Create(padding, padding + r * ch + (r - 1) * spacing + lineOffset, gridW, line));
+            }
+            return new(new SKSizeI(gridW + 2 * padding, gridH + 2 * padding), places, lines);
         }
 
         // 横は高さ、縦は幅を揃える（比を保って拡大縮小）
@@ -191,12 +209,16 @@ public static class Combiner
         int cur = padding;
         foreach (var s in fitted)
         {
+            if (line > 0 && cur > padding) // 2 枚目からは、前の画像との境目に線を引く
+                lines.Add(horizontal
+                    ? SKRectI.Create(cur - spacing + lineOffset, padding, line, contentH)
+                    : SKRectI.Create(padding, cur - spacing + lineOffset, contentW, line));
             places.Add(horizontal
                 ? SKRectI.Create(cur, padding + AlignOffset(contentH, s.Height, options.Align), s.Width, s.Height)
                 : SKRectI.Create(padding + AlignOffset(contentW, s.Width, options.Align), cur, s.Width, s.Height));
             cur += (horizontal ? s.Width : s.Height) + spacing;
         }
-        return new(new SKSizeI(contentW + 2 * padding, contentH + 2 * padding), places);
+        return new(new SKSizeI(contentW + 2 * padding, contentH + 2 * padding), places, lines);
     }
 
     private static int AlignOffset(int total, int size, CombineAlign align) => align switch
@@ -233,6 +255,17 @@ public static class Combiner
                     : SkiaEdit.Resize(image, w, h, maxEdge != null ? ResizeQuality.Fast : ResizeQuality.Sharp);
                 using var drawn = SKImage.FromBitmap(resized ?? image);
                 canvas.DrawImage(drawn, Scale(place.Left), Scale(place.Top), SKSamplingOptions.Default, paint);
+            }
+            if (layout.Lines.Count > 0)
+            {
+                using var linePaint = new SKPaint { Color = ParseColor(options.LineColor, false), BlendMode = SKBlendMode.Src, IsAntialias = false };
+                foreach (var l in layout.Lines)
+                {
+                    // 縮めて描くときも幅が 0 にならないように
+                    int left = Scale(l.Left), top = Scale(l.Top);
+                    int right = Math.Max(left + 1, Scale(l.Right)), bottom = Math.Max(top + 1, Scale(l.Bottom));
+                    canvas.DrawRect(SKRect.Create(left, top, right - left, bottom - top), linePaint);
+                }
             }
         }
         return SkiaEdit.ToRgba(canvasBitmap);
