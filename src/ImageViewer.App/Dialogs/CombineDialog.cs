@@ -35,6 +35,9 @@ public sealed class CombineDialog : ThemedForm
     private readonly NumericUpDown _padding = new() { Minimum = 0, Maximum = 2000, Width = 80, TextAlign = HorizontalAlignment.Right };
     private readonly TextBox _background = new() { Width = 80 };
     private readonly Panel _swatch = new() { Width = 22, Height = 22, BorderStyle = BorderStyle.FixedSingle, Cursor = Cursors.Hand, Margin = new Padding(3, 4, 3, 3) };
+    private readonly NumericUpDown _lineWidth = new() { Minimum = 0, Maximum = 500, Width = 60, TextAlign = HorizontalAlignment.Right };
+    private readonly TextBox _lineColor = new() { Width = 80 };
+    private readonly Panel _lineSwatch = new() { Width = 22, Height = 22, BorderStyle = BorderStyle.FixedSingle, Cursor = Cursors.Hand, Margin = new Padding(3, 4, 3, 3) };
     private readonly CheckBox _transparent = new() { Text = "背景を透明に（JPG では白）", AutoSize = true };
     private readonly RadioButton _png = new() { Text = "PNG", AutoSize = true };
     private readonly RadioButton _jpeg = new() { Text = "JPG", AutoSize = true };
@@ -111,10 +114,13 @@ public sealed class CombineDialog : ThemedForm
             rb.CheckedChanged += (_, _) => { if (rb.Checked) { OnLayoutChanged(); SchedulePreview(); } };
         _normalize.SelectedIndexChanged += (_, _) => { _target.Enabled = SelectedNormalize() == CombineNormalize.Fixed; SchedulePreview(); };
         foreach (var n in new[] { _columns, _target, _spacing, _padding }) n.ValueChanged += (_, _) => SchedulePreview();
+        _lineWidth.ValueChanged += (_, _) => { SyncLineEnabled(); SchedulePreview(); };
+        _lineColor.TextChanged += (_, _) => { SyncSwatch(); SchedulePreview(); };
+        _lineSwatch.Click += (_, _) => PickColor(_lineSwatch, _lineColor);
         _align.SelectedIndexChanged += (_, _) => SchedulePreview();
         _background.TextChanged += (_, _) => { SyncSwatch(); SchedulePreview(); };
         _transparent.CheckedChanged += (_, _) => SchedulePreview();
-        _swatch.Click += (_, _) => PickColor();
+        _swatch.Click += (_, _) => PickColor(_swatch, _background);
         foreach (var rb in new[] { _png, _jpeg, _webp }) rb.CheckedChanged += (_, _) => { if (rb.Checked) SchedulePreview(); };
         _previewDelay.Tick += async (_, _) =>
         {
@@ -159,6 +165,8 @@ public sealed class CombineDialog : ThemedForm
         Add("揃え:", _align);
         Add("間隔 px:", _spacing);
         Add("外の余白 px:", _padding);
+        Add("境界線 px:", Row(_lineWidth, new Label { Text = "（0 でなし）", AutoSize = true, Margin = new Padding(0, 7, 3, 3) }));
+        Add("線の色:", Row(_lineColor, _lineSwatch));
         Add("背景色:", Row(_background, _swatch));
         grid.Controls.Add(_transparent, 1, r++);
         Add("形式:", Row(_png, _jpeg, _webp));
@@ -176,6 +184,8 @@ public sealed class CombineDialog : ThemedForm
         _target.Value = Math.Clamp(o.TargetPx, 1, 20000);
         _spacing.Value = Math.Clamp(o.Spacing, 0, 2000);
         _padding.Value = Math.Clamp(o.Padding, 0, 2000);
+        _lineWidth.Value = Math.Clamp(o.LineWidth, 0, 500);
+        _lineColor.Text = o.LineColor;
         _background.Text = o.Background;
         _transparent.Checked = o.Transparent;
         (o.Format switch { OutputFormat.Jpeg => _jpeg, OutputFormat.Webp => _webp, _ => _png }).Checked = true;
@@ -186,6 +196,7 @@ public sealed class CombineDialog : ThemedForm
         if (_align.Enabled) _align.SelectedIndex = (int)o.Align;
         _target.Enabled = SelectedNormalize() == CombineNormalize.Fixed;
         SyncSwatch();
+        SyncLineEnabled();
     }
 
     private CombineOptions CurrentOptions() => new()
@@ -198,6 +209,8 @@ public sealed class CombineDialog : ThemedForm
         Spacing = (int)_spacing.Value,
         Padding = (int)_padding.Value,
         Background = _background.Text.Trim(),
+        LineWidth = (int)_lineWidth.Value,
+        LineColor = _lineColor.Text.Trim(),
         Transparent = _transparent.Checked,
         Format = _jpeg.Checked ? OutputFormat.Jpeg : _webp.Checked ? OutputFormat.Webp : OutputFormat.Png,
     };
@@ -232,24 +245,30 @@ public sealed class CombineDialog : ThemedForm
         }
     }
 
-    private void PickColor()
+    private void PickColor(Panel swatch, TextBox text)
     {
-        using var dlg = new ColorDialog { Color = _swatch.BackColor, FullOpen = true };
-        if (dlg.ShowDialog(this) == DialogResult.OK) _background.Text = $"#{dlg.Color.R:x2}{dlg.Color.G:x2}{dlg.Color.B:x2}";
+        using var dlg = new ColorDialog { Color = swatch.BackColor, FullOpen = true };
+        if (dlg.ShowDialog(this) == DialogResult.OK) text.Text = $"#{dlg.Color.R:x2}{dlg.Color.G:x2}{dlg.Color.B:x2}";
     }
 
     private void SyncSwatch()
     {
-        try
+        foreach (var (text, swatch) in new[] { (_background, _swatch), (_lineColor, _lineSwatch) })
         {
-            var c = Combiner.ParseColor(_background.Text, false);
-            _swatch.BackColor = Color.FromArgb(c.Red, c.Green, c.Blue);
-        }
-        catch (ArgumentException)
-        {
-            // 入力の途中
+            try
+            {
+                var c = Combiner.ParseColor(text.Text, false);
+                swatch.BackColor = Color.FromArgb(c.Red, c.Green, c.Blue);
+            }
+            catch (ArgumentException)
+            {
+                // 入力の途中
+            }
         }
     }
+
+    /// <summary>線を引かない（太さ 0）ときは色を選べなくする</summary>
+    private void SyncLineEnabled() => _lineColor.Enabled = _lineSwatch.Enabled = _lineWidth.Value > 0;
 
     // ---- 並びの入れ替え ----
 
@@ -382,6 +401,7 @@ public sealed class CombineDialog : ThemedForm
         try
         {
             Combiner.ParseColor(options.Background, options.Transparent);
+            if (options.LineWidth > 0) Combiner.ParseColor(options.LineColor, false);
         }
         catch (ArgumentException ex)
         {

@@ -587,6 +587,34 @@ static class EditingTests
                 check(r.Width == 200 && r.Height == 200 && TestImage.FromApi(r)[199, 199] == Px.Transparent, $"連結: グリッド 2 列・透明（{r.Width}x{r.Height}）");
             using (var r = Combiner.Combine(imgs, new CombineOptions { Layout = CombineLayout.Grid, Columns = 5 }))
                 check(r.Width == 200, "連結: 列の数が枚数より多ければ枚数に合わせる");
+            var green = new Px(0, 255, 0);
+            using (var r = Combiner.Combine(imgs, new CombineOptions { Spacing = 10, Padding = 5, LineWidth = 4, LineColor = "#00ff00" }))
+            {
+                var img = TestImage.FromApi(r);
+                // 1 枚目の右端は x=104、間隔 10 の半分を空けて x=110〜113 に線、さらに 5 空けて x=119 から 2 枚目
+                check(r.Width == 100 + 40 + 10 + 4 + 10 && img[111, 5] == green && img[111, 104] == green && img[109, 5] != green && img[114, 5] != green
+                      && img[111, 2] != green && Near(img[104, 5], Red) && Near(img[119, 5], Blue),
+                    $"連結: 横・境目に線（間隔の真ん中、余白には引かない）（{r.Width}x{r.Height}）");
+            }
+            using (var r = Combiner.Combine(imgs, new CombineOptions { Layout = CombineLayout.Vertical, LineWidth = 3, LineColor = "#00ff00" }))
+            {
+                var img = TestImage.FromApi(r);
+                check(r.Height == 50 + 3 + 100 && img[0, 50] == green && img[99, 52] == green && Near(img[0, 49], Red) && Near(img[0, 53], Blue),
+                    $"連結: 縦・間隔 0 でも線の幅ぶん空けて引く（{r.Width}x{r.Height}）");
+            }
+            using (var r = Combiner.Combine(new SKBitmap[] { a, b, a }, new CombineOptions { Layout = CombineLayout.Grid, Columns = 2, LineWidth = 2, LineColor = "#00ff00" }))
+            {
+                var img = TestImage.FromApi(r);
+                check(r.Width == 202 && r.Height == 202 && img[100, 0] == green && img[101, 201] == green && img[0, 100] == green && img[201, 101] == green,
+                    $"連結: グリッド・列と行の境目に線（{r.Width}x{r.Height}）");
+            }
+            using (var r = Combiner.CombineBounded(imgs, new CombineOptions { LineWidth = 1, LineColor = "#00ff00" }.Scaled(0.1), 20))
+            {
+                var img = TestImage.FromApi(r);
+                bool found = false;
+                for (int x = 0; x < r.Width; x++) found |= img[x, 0] == green;
+                check(found, "連結: 縮めたプレビューでも線が消えない");
+            }
         }
         bool badColor = false;
         try { Combiner.ParseColor("#12345g", false); } catch (ArgumentException) { badColor = true; }
