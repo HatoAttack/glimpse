@@ -422,6 +422,33 @@ static class EditingTests
             Annotator.Draw(img, new[] { arrow with { HeadSize = 8 }, arrow with { X0 = 50, Y0 = 70, X1 = 50, Y1 = 70 } });
             check(img[60, 50] == Red && img[50, 70] == Blue, "矢印: 先端の大きさを変えると三角が大きくなる（長さ 0 の矢印は描かない）");
         }
+        using (var img = new ApiImage(100, 80, Blue))
+        {
+            // 底辺の幅 16 のまま、高さを 16 → 32 に（根元は x = 58）
+            Annotator.Draw(img, new[] { arrow with { HeadLength = 2 } });
+            check(img[70, 43] == Red && img[59, 46] == Red && img[59, 49] == Blue, "矢印: 先端の長さを変えると、底辺の幅は変えずに三角が長くなる");
+        }
+        using (var img = new ApiImage(100, 80, Blue))
+        {
+            Annotator.Draw(img, new[] { arrow });
+            check(img[70, 43] == Blue, "矢印: 先端の長さが初めの値（1）なら、三角は底辺と同じ高さ");
+        }
+        var bent = arrow with { Bend = 0.5 }; // 右へ進む矢印を下へふくらませた半円（中心 (50, 40)、半径 40）
+        using (var img = new ApiImage(100, 100, Blue))
+        {
+            Annotator.Draw(img, new[] { bent });
+            check(img[50, 79] == Red && img[22, 68] == Red && img[50, 40] == Blue && img[50, 30] == Blue, "矢印: 曲げると両端を通る弧になる（正なら進む向きの右へふくらむ）");
+            check(img[90, 50] == Red && img[95, 40] == Blue, "矢印: 曲げた矢印も先端に三角を描く（弧に沿った向き）");
+        }
+        check(bent.Distance(50.5, 79.5) < 0 && bent.Distance(50, 40) > 10 && Math.Abs(bent.Bounds.Bottom - 80) < 1e-6 && bent.Bounds.Top == 40,
+            "矢印: 曲げた矢印は弧の上が線の上（クリックで選べる）。収まる四角は弧のふくらみまで");
+        using (var img = new ApiImage(100, 100, Blue))
+        {
+            Annotator.Draw(img, new[] { arrow with { Bend = -0.3 } });
+            check(img[50, 16] == Red && img[50, 64] == Blue, "矢印: 負に曲げると左（右へ進む矢印は上）へふくらむ");
+        }
+        check(Math.Abs((bent with { Bend = 99 }).PointAlong(0.5).Y - 120) < 1e-6 && (bent with { Kind = AnnotationKind.Frame }).Arc == null && bent.Scale(0.5).Bend == 0.5,
+            "矢印: 曲がりは MaxBend まで。矢印のほかは曲げない。縮小しても曲がり具合は同じ");
         // ---- 文字・番号・吹き出し（書体は PC によって違うので、文字の形そのものでなく位置と色で確かめる） ----
         var White = new Px(255, 255, 255);
         var label = new Annotation(AnnotationKind.Text, 20, 20, 0, 0, Red, 2, 4, 4, false) { Text = "AB", FontSize = 20 };

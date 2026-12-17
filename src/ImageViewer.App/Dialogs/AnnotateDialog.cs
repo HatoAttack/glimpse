@@ -3,11 +3,12 @@
 // - 文字と番号はクリックした所に置く。文字は右の欄に打つ（背景は なし / 帯 / 吹き出し）。番号は置くたびに 1 ずつ増える。
 //   吹き出しは、置く所から指したい所へドラッグする（矢印と同じく、離した所がしっぽの先）
 // - 線の上（文字・番号は本体）をクリックで選ぶ。選んだものはドラッグで移動、枠は四隅・矢印は両端で形を変える。
+//   矢印の真ん中のつまみをドラッグすると、両端を通る弧に曲がる（まっすぐな線の近くまで戻すと、まっすぐに戻る）。
 //   文字は四隅で本体の大きさを変える（文字が収まる大きさより小さくはならない。文字の大きさは右の欄で変える）。番号は四隅で大きさを変える。
 //   吹き出しはしっぽの先も動かせる（本体を動かしても、しっぽの先は指している所に残る）。Delete か右クリックで消す
 // - 選んだ枠は、外に出る丸いつまみか「傾き」のスライダーで回す（つまみは 1° ごと、Shift を押しながらで 15° ごと）。
 //   上下の辺の真ん中のつまみを横に動かすか「斜め」のスライダーで、左右の辺を倒して平行四辺形にする（±75° まで）
-// - 色・太さ・角の丸み・先端の大きさ・影・文字の大きさなどは、選んだものがあればそれを変え、無ければ次に描くものの見た目になる
+// - 色・太さ・角の丸み・先端の大きさと長さ・矢印の曲がり・影・文字の大きさなどは、選んだものがあればそれを変え、無ければ次に描くものの見た目になる
 // - 選択した画像を ◀ ▶（PageUp / PageDown）で切り替え。Enter で保存して次へ。描いたものは画像ごとに覚える
 // - 「保存」は元の画像を残して別の名前で、「上書き保存」は元の画像を置き換える（確かめない。アニメ・書き出せない形式などは上書きしない）
 // - 表示は描いた後の見た目（縮小した画像に同じ処理で描く）
@@ -22,7 +23,8 @@ namespace ImageViewer.App.Dialogs;
 public sealed class AnnotateDialog : ThemedForm
 {
     private const int MinSizePx = 4; // 枠の辺・矢印の長さの最小（画像の px）。これより小さくドラッグしたものは作らない
-    private const int HeadScale = 10; // 先端の大きさのスライダーは 0.1 倍刻み
+    private const int HeadScale = 10; // 先端の大きさ・長さのスライダーは 0.1 倍刻み
+    private const int BendScale = 100; // 曲がりのスライダーは 0.01 刻み（50 で半円）
     private const int MinFontSize = 8, MaxFontSize = 400; // 文字の大きさ（画像の px）
     private const string DefaultText = "テキスト";       // 何も打たずに文字を置いたときの中身（置いたらすぐ打ち直せる）
 
@@ -31,6 +33,8 @@ public sealed class AnnotateDialog : ThemedForm
     private static Color _lastColor = Color.FromArgb(230, 30, 30);
     private static int _lastThickness, _lastRadius;
     private static int _lastHead = (int)(Annotator.DefaultHeadSize * HeadScale);
+    private static int _lastHeadLength = HeadScale; // 底辺と同じ高さ
+    private static int _lastBend;
     private static int _lastFontSize;
     private static TextBackground _lastBackground = TextBackground.None;
     private static Color _lastFill = Color.White;
@@ -52,8 +56,8 @@ public sealed class AnnotateDialog : ThemedForm
     private List<Annotation> _items => _edits.Current;
     private int _selected = -1;
     private readonly PendingEdits<Annotation> _edits = new();
-    // Box: 文字の本体の大きさ、Scale: 番号の大きさ、Tail: 吹き出しのしっぽの先、Rotate: 枠の傾き、Skew: 枠の左右の辺の倒れ
-    private enum DragMode { None, Move, Resize, Box, Scale, Tail, Rotate, Skew }
+    // Box: 文字の本体の大きさ、Scale: 番号の大きさ、Tail: 吹き出しのしっぽの先、Rotate: 枠の傾き、Skew: 枠の左右の辺の倒れ、Bend: 矢印の曲がり
+    private enum DragMode { None, Move, Resize, Box, Scale, Tail, Rotate, Skew, Bend }
     private DragMode _mode;
     private double _rotateStartAngle, _rotateStartMouse; // 回し始めたときの枠の傾きと、中心から見たマウスの向き（度）
     private bool _skewTop;                 // 枠を倒す: 動かしているのが上の辺のつまみか（false なら下の辺）
@@ -100,8 +104,12 @@ public sealed class AnnotateDialog : ThemedForm
     private readonly TrackBar _skew = Slider(-(int)Annotator.MaxSkew, (int)Annotator.MaxSkew);
     private readonly Label _headText = SliderLabel("先端");
     private readonly TrackBar _head = Slider((int)(Annotator.MinHeadSize * HeadScale), (int)(Annotator.MaxHeadSize * HeadScale));
+    private readonly Label _headLengthText = SliderLabel("先の長さ");
+    private readonly TrackBar _headLength = Slider((int)Math.Round(Annotator.MinHeadLength * HeadScale), (int)Math.Round(Annotator.MaxHeadLength * HeadScale));
+    private readonly Label _bendText = SliderLabel("曲がり");
+    private readonly TrackBar _bend = Slider(-(int)(Annotator.MaxBend * BendScale), (int)(Annotator.MaxBend * BendScale));
     // スライダーの横の、数字を直接打てる欄（コンストラクターでスライダーとつなぐ）
-    private readonly NumericUpDown _fontValue, _thicknessValue, _radiusValue, _angleValue, _skewValue, _headValue;
+    private readonly NumericUpDown _fontValue, _thicknessValue, _radiusValue, _angleValue, _skewValue, _headValue, _headLengthValue, _bendValue;
     private readonly CheckBox _shadow = new() { Text = "影を付ける", AutoSize = true };
     private readonly Button _removeSelected = new() { Text = "選んだものを消す", Width = 112, Height = 26 };
     private readonly Button _removeAll = new() { Text = "すべて消す", Width = 82, Height = 26 };
@@ -146,6 +154,8 @@ public sealed class AnnotateDialog : ThemedForm
         _angleValue = SliderInput.Link(_angle);
         _skewValue = SliderInput.Link(_skew);
         _headValue = SliderInput.Link(_head, HeadScale);
+        _headLengthValue = SliderInput.Link(_headLength, HeadScale);
+        _bendValue = SliderInput.Link(_bend);
         _stepper.StepRequested += async delta => await StepAsync(delta);
         _saver = new EditSavePanel(this, paths.Count,
             "「保存」は「元の名前_mark」で別に、「上書き保存」は元に上書きします",
@@ -173,13 +183,15 @@ public sealed class AnnotateDialog : ThemedForm
         _thickness.Value = Math.Clamp(Math.Max(1, _lastThickness), _thickness.Minimum, _thickness.Maximum);
         _radius.Value = Math.Clamp(_lastRadius, _radius.Minimum, _radius.Maximum);
         _head.Value = Math.Clamp(_lastHead, _head.Minimum, _head.Maximum);
+        _headLength.Value = Math.Clamp(_lastHeadLength, _headLength.Minimum, _headLength.Maximum);
+        _bend.Value = Math.Clamp(_lastBend, _bend.Minimum, _bend.Maximum);
         _shadow.Checked = _lastShadow;
         _syncing = false;
         foreach (var rb in new[] { _toolFrame, _toolArrow, _toolText, _toolNumber })
             rb.CheckedChanged += (_, _) => { if (rb.Checked) UpdateStyleControls(); };
         foreach (var rb in new[] { _backNone, _backBox, _backBalloon, _alignLeft, _alignCenter, _alignRight })
             rb.CheckedChanged += (_, _) => { if (rb.Checked) OnStyleChanged(); };
-        foreach (var slider in new[] { _thickness, _radius, _head, _font })
+        foreach (var slider in new[] { _thickness, _radius, _head, _headLength, _bend, _font })
             slider.ValueChanged += (_, _) => OnStyleChanged();
         _shadow.CheckedChanged += (_, _) => OnStyleChanged();
         _angle.ValueChanged += (_, _) => OnAngleChanged();
@@ -215,6 +227,8 @@ public sealed class AnnotateDialog : ThemedForm
                 _lastFontSize = _font.Value;
             }
             _lastHead = _head.Value;
+            _lastHeadLength = _headLength.Value;
+            _lastBend = _bend.Value;
             _lastShadow = _shadow.Checked;
             _lastTextOpen = _textSection.Open;
             _lastStyleOpen = _styleSection.Open;
@@ -286,7 +300,8 @@ public sealed class AnnotateDialog : ThemedForm
 
         _styleSection = new CollapsibleSection("見た目", _lastStyleOpen, Row(_swatch, _pickColor, _fillSwatch, _pickFill), Row(_textSwatch, _pickText, _fontBox),
             Row(_thicknessText, _thickness, _thicknessValue), Row(_radiusText, _radius, _radiusValue), Row(_angleText, _angle, _angleValue),
-            Row(_skewText, _skew, _skewValue), Row(_headText, _head, _headValue), _shadow);
+            Row(_skewText, _skew, _skewValue), Row(_headText, _head, _headValue), Row(_headLengthText, _headLength, _headLengthValue),
+            Row(_bendText, _bend, _bendValue), _shadow);
         side.Controls.Add(_styleSection);
         foreach (var c in new Control[] { _angleText, _angle, _angleValue })
             _toolTip.SetToolTip(c, "選んだ枠の傾き（度。時計回りが＋）。枠の外の丸いつまみをドラッグしても回せます（Shift で 15° ごと）");
@@ -294,7 +309,11 @@ public sealed class AnnotateDialog : ThemedForm
             _toolTip.SetToolTip(c, $"選んだ枠の左右の辺を倒して平行四辺形にします（±{Annotator.MaxSkew}° まで。＋なら上の辺が右へずれます）。\n上下の辺の真ん中のつまみを横にドラッグしても倒せます（Shift で 15° ごと）");
         foreach (var c in new Control[] { _thicknessText, _thickness, _thicknessValue }) _toolTip.SetToolTip(c, "線の太さ（px。枠・矢印と、帯・吹き出しの縁）");
         foreach (var c in new Control[] { _radiusText, _radius, _radiusValue }) _toolTip.SetToolTip(c, "枠・帯・吹き出しの角の丸み（px）。短い辺の半分より大きくはなりません");
-        foreach (var c in new Control[] { _headText, _head, _headValue }) _toolTip.SetToolTip(c, "矢印の先端の大きさ（線の太さの何倍か）");
+        foreach (var c in new Control[] { _headText, _head, _headValue }) _toolTip.SetToolTip(c, "矢印の先端の大きさ（底辺の幅が線の太さの何倍か。高さも同じ割合で変わります）");
+        foreach (var c in new Control[] { _headLengthText, _headLength, _headLengthValue })
+            _toolTip.SetToolTip(c, "矢印の先端の三角の高さ（底辺の何倍か）。底辺の幅は変えずに、先を長く・短くします");
+        foreach (var c in new Control[] { _bendText, _bend, _bendValue })
+            _toolTip.SetToolTip(c, "矢印を弧に曲げます（0 でまっすぐ、50 で半円。＋なら進む向きの右へ、−なら左へふくらみます）。\n選んだ矢印の真ん中のつまみをドラッグしても曲げられます");
         foreach (var c in new Control[] { _fontText, _font, _fontValue }) _toolTip.SetToolTip(c, "文字・番号の大きさ（px。文字の四隅のドラッグは、文字でなく本体の大きさを変えます）");
 
         _removeSelected.Click += (_, _) => RemoveSelected();
@@ -323,6 +342,7 @@ public sealed class AnnotateDialog : ThemedForm
     private Annotation Styled(Annotation a) => a with
     {
         Color = ToSkColor(_color), Thickness = _thickness.Value, CornerRadius = _radius.Value, HeadSize = (double)_head.Value / HeadScale, Shadow = _shadow.Checked,
+        HeadLength = (double)_headLength.Value / HeadScale, Bend = a.Kind == AnnotationKind.Arrow ? (double)_bend.Value / BendScale : 0,
         FontSize = _font.Value, Background = CurrentBackground, Fill = ToSkColor(_fill), TextColor = ToSkColor(_textColor), FontName = _fontBox.SelectedItem as string ?? "", Align = CurrentAlign,
         Text = a.Kind == AnnotationKind.Text ? _text.Text : a.Text,
     };
@@ -424,7 +444,12 @@ public sealed class AnnotateDialog : ThemedForm
         bool boxed = a.Kind == AnnotationKind.Text && a.Background != TextBackground.None;
         if (!a.IsText || boxed) _thickness.Value = Math.Clamp((int)Math.Round(a.Thickness), _thickness.Minimum, _thickness.Maximum);
         if (a.Kind == AnnotationKind.Frame || boxed) _radius.Value = Math.Clamp((int)Math.Round(a.CornerRadius), _radius.Minimum, _radius.Maximum);
-        if (a.Kind == AnnotationKind.Arrow) _head.Value = Math.Clamp((int)Math.Round(a.HeadSize * HeadScale), _head.Minimum, _head.Maximum);
+        if (a.Kind == AnnotationKind.Arrow)
+        {
+            _head.Value = Math.Clamp((int)Math.Round(a.HeadSize * HeadScale), _head.Minimum, _head.Maximum);
+            _headLength.Value = Math.Clamp((int)Math.Round(a.HeadLength * HeadScale), _headLength.Minimum, _headLength.Maximum);
+            _bend.Value = Math.Clamp((int)Math.Round(a.Bend * BendScale), _bend.Minimum, _bend.Maximum);
+        }
         if (a.IsText)
         {
             _font.Value = Math.Clamp((int)Math.Round(a.FontSize), _font.Minimum, _font.Maximum);
@@ -450,7 +475,7 @@ public sealed class AnnotateDialog : ThemedForm
         bool text = kind == AnnotationKind.Text, boxed = text && CurrentBackground != TextBackground.None;
         _thickness.Enabled = _thicknessText.Enabled = kind is AnnotationKind.Frame or AnnotationKind.Arrow || boxed;
         _radius.Enabled = _radiusText.Enabled = kind == AnnotationKind.Frame || boxed;
-        _head.Enabled = _headText.Enabled = kind == AnnotationKind.Arrow;
+        _head.Enabled = _headText.Enabled = _headLength.Enabled = _headLengthText.Enabled = _bend.Enabled = _bendText.Enabled = kind == AnnotationKind.Arrow;
         SyncAngle();
         _angle.Enabled = _angleText.Enabled = _skew.Enabled = _skewText.Enabled = Selected?.Kind == AnnotationKind.Frame;
         _font.Enabled = _fontText.Enabled = kind is AnnotationKind.Text or AnnotationKind.Number;
@@ -547,7 +572,8 @@ public sealed class AnnotateDialog : ThemedForm
             {
                 AnnotationKind.Frame => $"描いたもの {_items.Count} 個（選んだ枠: {Math.Round(a.Width)} × {Math.Round(a.Height)} px"
                     + (a.Rotated ? $"・傾き {Math.Round(a.Angle)}°" : "") + (a.Skew != 0 ? $"・斜め {Math.Round(a.Skew)}°" : "") + "）",
-                AnnotationKind.Arrow => $"描いたもの {_items.Count} 個（選んだ矢印: 長さ {Math.Round(a.Length)} px）",
+                AnnotationKind.Arrow => $"描いたもの {_items.Count} 個（選んだ矢印: 長さ {Math.Round(a.Length)} px"
+                    + (a.Arc != null ? $"・曲がり {Math.Round(a.Bend * BendScale)}" : "") + "）",
                 AnnotationKind.Number => $"描いたもの {_items.Count} 個（選んだ番号: {a.Text}）",
                 _ => $"描いたもの {_items.Count} 個（選んだ文字: {Math.Round(a.Body.Width)} × {Math.Round(a.Body.Height)} px。ダブルクリックで打ち直し）",
             };
@@ -615,12 +641,12 @@ public sealed class AnnotateDialog : ThemedForm
     }
 
     /// <summary>
-    /// 選んだものの、つかんで形を変える点（枠は四隅と、左右の辺を倒すための上下の辺の真ん中、矢印は始点と先端、
+    /// 選んだものの、つかんで形を変える点（枠は四隅と、左右の辺を倒すための上下の辺の真ん中、矢印は始点と先端と、曲げるための真ん中、
     /// 文字・番号は本体の四隅と、吹き出しならしっぽの先）
     /// </summary>
     private static (double X, double Y)[] HandlesOf(Annotation a)
     {
-        if (a.Kind == AnnotationKind.Arrow) return new[] { (a.X0, a.Y0), (a.X1, a.Y1) };
+        if (a.Kind == AnnotationKind.Arrow) return new[] { (a.X0, a.Y0), (a.X1, a.Y1), a.PointAlong(0.5) };
         if (a.Kind == AnnotationKind.Frame)
         {
             double hy = a.Height / 2, s = a.Shear * hy;
@@ -734,6 +760,11 @@ public sealed class AnnotateDialog : ThemedForm
                     _mode = DragMode.Tail;
                     return;
                 }
+                if (a.Kind == AnnotationKind.Arrow && i == 2)
+                {
+                    _mode = DragMode.Bend;
+                    return;
+                }
                 if (a.Kind == AnnotationKind.Frame && i >= 4)
                 {
                     _mode = DragMode.Skew;
@@ -814,6 +845,7 @@ public sealed class AnnotateDialog : ThemedForm
         else if (_mode == DragMode.Tail) DoTail(e);
         else if (_mode == DragMode.Rotate) DoRotate(e);
         else if (_mode == DragMode.Skew) DoSkew(e);
+        else if (_mode == DragMode.Bend) DoBend(e);
         else DoResize(e);
         RenderPreview();
         UpdateButtons();
@@ -933,6 +965,26 @@ public sealed class AnnotateDialog : ThemedForm
         skew = Math.Clamp(Math.Round(skew / step) * step, -Annotator.MaxSkew, Annotator.MaxSkew);
         _items[_selected] = a with { Skew = skew };
         UpdateStyleControls(); // 斜めのスライダーも合わせる
+    }
+
+    /// <summary>
+    /// 矢印: 真ん中のつまみをマウスの位置へ動かして、両端を通る弧に曲げる（両端を結ぶ線からの離れ具合だけを見る）。
+    /// 線の近くまで戻すとまっすぐに戻る
+    /// </summary>
+    private void DoBend(MouseEventArgs e)
+    {
+        var a = _items[_selected];
+        double length = a.Length;
+        if (length <= 0) return;
+        var (mx, my) = _canvas.CanvasToImage(e.X, e.Y);
+        double nx = -(a.Y1 - a.Y0) / length, ny = (a.X1 - a.X0) / length; // 進む向きの右
+        double s = (mx - (a.X0 + a.X1) / 2) * nx + (my - (a.Y0 + a.Y1) / 2) * ny;
+        if (Math.Abs(s) * _canvas.Zoom < _canvas.HandleRadius) s = 0;
+        int bend = Math.Clamp((int)Math.Round(s / length * BendScale), _bend.Minimum, _bend.Maximum);
+        _items[_selected] = a with { Bend = (double)bend / BendScale };
+        _syncing = true;
+        _bend.Value = bend; // 曲がりのスライダーも合わせる（次に描く矢印もこの曲がりになる）
+        _syncing = false;
     }
 
     private void DoResize(MouseEventArgs e)
