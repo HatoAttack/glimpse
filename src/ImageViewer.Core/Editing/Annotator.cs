@@ -1,4 +1,4 @@
-// 枠・矢印・文字。画像の特定の所を指し示すために、四角の枠（角の丸み・太さ）と矢印（太さ・先端の大きさ）、
+// 枠・矢印・文字。画像の特定の所を指し示すために、四角の枠（角の丸み・太さ）と矢印（太さ・先端の大きさと長さ・曲がり）、
 // 文字（そのまま / 帯 / 吹き出し）と番号（丸の中の数字）を描く。影も付けられる。
 // 形は「点から形の縁までの距離」で表して画素ごとに塗る（縁は距離でなめらかに、影は同じ形をずらしてぼかす）。
 // 表示用の縮小した画像にも同じ処理で描けるので、見た目と保存したものが合う。文字の形は AnnotationText
@@ -38,6 +38,46 @@ public sealed record Annotation(AnnotationKind Kind, double X0, double Y0, doubl
     /// 線の太さはどの辺も同じ。倒してから Angle だけ回す。枠のほかは使わない
     /// </summary>
     public double Skew { get; init; }
+
+    /// <summary>
+    /// 矢印の曲がり（-MaxBend〜MaxBend）。0 ならまっすぐ、ほかは始点と先端を通る円弧になる。
+    /// 弧の真ん中が、始点と先端を結ぶ線の真ん中からどれだけ離れるか（その線の長さの何倍か）で表す（0.5 で半円）。
+    /// 正なら進む向きの右へ、負なら左へふくらむ（画像は下が +Y なので、右へ進む矢印は正で下へふくらむ）。矢印のほかは使わない
+    /// </summary>
+    public double Bend { get; init; }
+
+    /// <summary>矢印の先端の三角の高さ（底辺の何倍か。MinHeadLength〜MaxHeadLength）。底辺の幅は HeadSize で決まり、これでは変わらない</summary>
+    public double HeadLength { get; init; } = 1;
+
+    /// <summary>
+    /// 曲げた矢印の通り道の円弧: 中心・半径・始点の向き（ラジアン）・始点から先端まで回る角（ラジアン。符号付き）。
+    /// まっすぐな矢印（曲げていない・長さが 0）は null
+    /// </summary>
+    public (double Cx, double Cy, double Radius, double Start, double Sweep)? Arc
+    {
+        get
+        {
+            double length = Length, bend = Math.Clamp(Bend, -Annotator.MaxBend, Annotator.MaxBend);
+            if (Kind != AnnotationKind.Arrow || length <= 0 || Math.Abs(bend) < 1e-4) return null;
+            double ux = (X1 - X0) / length, uy = (Y1 - Y0) / length, nx = -uy, ny = ux; // n は進む向きの右
+            double s = bend * length;                                                    // 弧の真ん中の、線の真ん中からのずれ
+            double radius = (s * s + length * length / 4) / (2 * Math.Abs(s));
+            double mx = (X0 + X1) / 2 + nx * s, my = (Y0 + Y1) / 2 + ny * s;            // 弧の真ん中
+            double cx = mx - nx * Math.Sign(s) * radius, cy = my - ny * Math.Sign(s) * radius;
+            double sweep = 4 * Math.Atan(2 * Math.Abs(s) / length);
+            // 始点から弧の真ん中へ回る向き（弧の半分は半周より小さいので、外積の符号で決まる）
+            double cross = (X0 - cx) * (my - cy) - (Y0 - cy) * (mx - cx);
+            return (cx, cy, radius, Math.Atan2(Y0 - cy, X0 - cx), Math.Sign(cross) * sweep);
+        }
+    }
+
+    /// <summary>矢印の通り道の上の点（t は 0 が始点、1 が先端。曲げた矢印は弧の上）</summary>
+    public (double X, double Y) PointAlong(double t)
+    {
+        if (Arc is not { } arc) return (X0 + (X1 - X0) * t, Y0 + (Y1 - Y0) * t);
+        double angle = arc.Start + arc.Sweep * t;
+        return (arc.Cx + Math.Cos(angle) * arc.Radius, arc.Cy + Math.Sin(angle) * arc.Radius);
+    }
 
     /// <summary>左右の辺の倒れの tan（縦に 1 進むと横にどれだけずれるか）</summary>
     public double Shear => Kind == AnnotationKind.Frame ? Math.Tan(Math.Clamp(Skew, -Annotator.MaxSkew, Annotator.MaxSkew) * Math.PI / 180) : 0;
@@ -148,6 +188,15 @@ public sealed record Annotation(AnnotationKind Kind, double X0, double Y0, doubl
                 var c = Corners;
                 return (c.Min(p => p.X), c.Min(p => p.Y), c.Max(p => p.X), c.Max(p => p.Y));
             }
+            if (Arc is { } arc)
+            {
+                // 弧の両端と、弧の上にある上下左右のいちばん外の点が収まる四角
+                var points = new List<(double X, double Y)> { (X0, Y0), (X1, Y1) };
+                double from = Math.Min(arc.Start, arc.Start + arc.Sweep), to = Math.Max(arc.Start, arc.Start + arc.Sweep);
+                for (double k = Math.Ceiling(from / (Math.PI / 2)) * (Math.PI / 2); k <= to; k += Math.PI / 2)
+                    points.Add((arc.Cx + Math.Cos(k) * arc.Radius, arc.Cy + Math.Sin(k) * arc.Radius));
+                return (points.Min(p => p.X), points.Min(p => p.Y), points.Max(p => p.X), points.Max(p => p.Y));
+            }
             if (!IsText) return (Math.Min(X0, X1), Math.Min(Y0, Y1), Math.Max(X0, X1), Math.Max(Y0, Y1));
             var (x, y, w, h) = Body;
             return HasTail ? (Math.Min(x, X1), Math.Min(y, Y1), Math.Max(x + w, X1), Math.Max(y + h, Y1)) : (x, y, x + w, y + h);
@@ -180,8 +229,12 @@ internal readonly struct AnnotationShape
     // 傾けた枠: 点を傾ける前の向きへ戻すための cos・sin。倒した枠: 左右の辺の倒れの tan（0 なら四角）
     private readonly double _cos, _sin, _k;
     // 矢印: 始点・向き（単位ベクトル）・軸（始点からの長さ）・軸の太さの半分・先端の三角（根元の位置と幅の半分）
+    // 曲げた矢印は、先端の三角だけをこの向きで測る（始点・向きは三角の向きに合わせて置き直す）
     private readonly double _sx, _sy, _ux, _uy, _length, _shaftEnd, _half, _headBase, _headHalf;
     private readonly bool _shaft;
+    // 曲げた矢印の軸: 円弧の中心・半径・始点の向き・軸の終わりまで回る角（符号付き）
+    private readonly double _acx, _acy, _ar, _a0, _asweep;
+    private readonly bool _arc;
     // 文字・番号: 本体は枠の外側（_cx 〜 _or）を使う。吹き出しはしっぽの三角（根元の 2 点と先）を足す
     private readonly double _ax, _ay, _bx, _by, _tx, _ty;
     private readonly bool _tail;
@@ -259,14 +312,39 @@ internal readonly struct AnnotationShape
                 _ux = (a.X1 - a.X0) / _length;
                 _uy = (a.Y1 - a.Y0) / _length;
             }
-            // 先端は長さも幅も「太さ × HeadSize」。矢印が短ければ矢印の長さに収まるまで小さくして、軸は描かない
-            double head = Math.Min(Math.Max(0, a.HeadSize) * t, _length);
+            // 先端の底辺の幅は「太さ × HeadSize」、高さはその HeadLength 倍。
+            // 矢印が短ければ、形を変えずに矢印の長さ（始点から先端まで）に収まるまで小さくして、軸は描かない
+            double width = Math.Max(0, a.HeadSize) * t;
+            double head = width * Math.Clamp(a.HeadLength, Annotator.MinHeadLength, Annotator.MaxHeadLength);
+            double fit = head > _length ? _length / head : 1;
+            head *= fit;
             _headBase = _length - head;
-            _headHalf = head / 2;
+            _headHalf = width * fit / 2;
             _half = t / 2;
+            Reach = Math.Max(_half, _headHalf);
+            if (a.Arc is { } arc)
+            {
+                // 先端の三角は、弧の上で先端から head だけ離れた点（弦の長さで測る）を根元の真ん中にして、先端へ向ける
+                (_acx, _acy, _ar, _a0) = (arc.Cx, arc.Cy, arc.Radius, arc.Start);
+                double dir = Math.Sign(arc.Sweep), total = Math.Abs(arc.Sweep);
+                double baseAngle = 2 * Math.Asin(Math.Min(1, head / (2 * _ar)));      // 先端から根元まで回る角
+                double sinkAngle = 2 * Math.Asin(Math.Min(1, head / 2 / (2 * _ar)));  // 先端から軸の終わりまで（三角に半分もぐらせる）
+                double tipAngle = arc.Start + arc.Sweep, rootAngle = tipAngle - dir * baseAngle;
+                double bx = _acx + Math.Cos(rootAngle) * _ar, by = _acy + Math.Sin(rootAngle) * _ar;
+                if (head > 0)
+                {
+                    _ux = (a.X1 - bx) / head;
+                    _uy = (a.Y1 - by) / head;
+                }
+                _sx = a.X1 - _ux * _length;
+                _sy = a.Y1 - _uy * _length;
+                _arc = true;
+                _shaft = total > baseAngle;
+                _asweep = dir * Math.Max(0, total - sinkAngle);
+                return;
+            }
             _shaft = _headBase > 0;
             _shaftEnd = _length - head / 2; // 先端の三角に半分もぐらせる（継ぎ目にすき間を作らない）
-            Reach = Math.Max(_half, _headHalf);
         }
     }
 
@@ -294,8 +372,29 @@ internal readonly struct AnnotationShape
         double dx = x - _sx, dy = y - _sy;
         double u = dx * _ux + dy * _uy, v = Math.Abs(dy * _ux - dx * _uy);
         double d = Triangle(u, v);
-        if (_shaft) d = Math.Min(d, RoundedBox(u - _shaftEnd / 2, v, _shaftEnd / 2, _half, 0));
+        if (_shaft) d = Math.Min(d, _arc ? ArcShaft(x, y) : RoundedBox(u - _shaftEnd / 2, v, _shaftEnd / 2, _half, 0));
         return d;
+    }
+
+    /// <summary>曲げた矢印の軸（太さ _half × 2 の円弧。両端は弧に垂直に切る）までの距離</summary>
+    private double ArcShaft(double x, double y)
+    {
+        double dx = x - _acx, dy = y - _acy, rho = Math.Sqrt(dx * dx + dy * dy);
+        // 始点の向きから、軸が回る向きに測った点の向き（0〜2π）
+        double rel = (Math.Atan2(dy, dx) - _a0) * Math.Sign(_asweep);
+        rel -= 2 * Math.PI * Math.Floor(rel / (2 * Math.PI));
+        if (rel <= Math.Abs(_asweep)) return Math.Abs(rho - _ar) - _half;
+        // 弧の範囲の外: 両端の切り口（弧に垂直な、長さ _half × 2 の線）までの距離
+        return Math.Min(Cap(dx, dy, _a0, _ar, _half), Cap(dx, dy, _a0 + _asweep, _ar, _half));
+
+        // 中心から向き angle に伸ばした線の、半径 r - half〜r + half の部分までの距離
+        static double Cap(double dx, double dy, double angle, double r, double half)
+        {
+            double cx = Math.Cos(angle), cy = Math.Sin(angle);
+            double along = Math.Clamp(dx * cx + dy * cy, r - half, r + half);
+            double qx = dx - cx * along, qy = dy - cy * along;
+            return Math.Sqrt(qx * qx + qy * qy);
+        }
     }
 
     /// <summary>中心が原点の角丸の四角までの距離（hx, hy は半分の大きさ）</summary>
@@ -378,6 +477,12 @@ internal readonly struct AnnotationShape
 public static class Annotator
 {
     public const double MinHeadSize = 2, MaxHeadSize = 8, DefaultHeadSize = 4;
+
+    /// <summary>矢印の先端の三角の高さ（底辺の何倍か）の範囲</summary>
+    public const double MinHeadLength = 0.3, MaxHeadLength = 3;
+
+    /// <summary>矢印を曲げられるいちばん大きな値（弧の真ん中のずれが、始点と先端を結ぶ線の長さと同じ。半円より大きく回る）</summary>
+    public const double MaxBend = 1;
 
     /// <summary>枠の左右の辺を倒せるいちばん大きな角度（度）</summary>
     public const double MaxSkew = 75;
