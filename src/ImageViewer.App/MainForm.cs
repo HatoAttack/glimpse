@@ -1538,6 +1538,9 @@ public class MainForm : Form, ICommandHost, ISettingsAccess
 
         var altFilter = new AltKeyFilter(this, () => ShowMainMenu(selectFirst: true));
         Application.AddMessageFilter(altFilter);
+        // Alt+Tab でほかのウィンドウへ移ると、Tab と Alt を離したことはそのウィンドウに届く。準備したままにすると、
+        // 戻ってきたときの Alt を離したこと（Alt+Tab で戻ると、こちらに届く）で ☰ が開いて残ってしまう
+        Deactivate += (_, _) => altFilter.Disarm();
         FormClosed += (_, _) => Application.RemoveMessageFilter(altFilter);
     }
 
@@ -1547,6 +1550,9 @@ public class MainForm : Form, ICommandHost, ISettingsAccess
         private const int WmKeyDown = 0x100, WmSysKeyDown = 0x104, WmSysKeyUp = 0x105, WmLButtonDown = 0x201, WmRButtonDown = 0x204;
         private const int VkMenu = 0x12;
         private bool _armed;
+
+        /// <summary>ウィンドウが切り替わった: Alt を押したことを忘れる</summary>
+        public void Disarm() => _armed = false;
 
         public bool PreFilterMessage(ref Message m)
         {
@@ -1559,8 +1565,9 @@ public class MainForm : Form, ICommandHost, ISettingsAccess
                     _armed = false;
                     break;
                 case WmSysKeyUp when (int)m.WParam == VkMenu:
-                    if (!_armed) break;
+                    bool armed = _armed && Form.ActiveForm == form;
                     _armed = false;
+                    if (!armed) break;
                     open();
                     return true; // Windows のシステムメニューにフォーカスを移さない
             }
