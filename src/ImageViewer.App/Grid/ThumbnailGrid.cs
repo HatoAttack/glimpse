@@ -123,6 +123,8 @@ public sealed class ThumbnailGrid : Control
         _thumbnails.ThumbnailReady += OnThumbnailReady;
         _autoScroll.Tick += OnAutoScrollTick;
         _nameEditDelay.Tick += OnNameEditDelayTick;
+        // 選んだ項目の名前を折り返すと下へはみ出すので、最後の行でも見えるようにスクロールの範囲を合わせる
+        SelectionChanged += (_, _) => UpdateScrollBar();
     }
 
     // ---- 公開 API ----
@@ -393,9 +395,21 @@ public sealed class ThumbnailGrid : Control
 
     private int ScrollY => _scroll.Value;
 
+    /// <summary>一覧の全体の高さ。選んだ項目の名前を折り返して下へはみ出す分も含める</summary>
+    private int ContentHeight
+    {
+        get
+        {
+            var layout = CurrentLayout;
+            var (index, extra) = ExpandedName();
+            if (index < 0) return layout.ContentHeight;
+            return Math.Max(layout.ContentHeight, layout.CellBounds(index).Bottom + extra + _gap);
+        }
+    }
+
     private void UpdateScrollBar()
     {
-        int content = CurrentLayout.ContentHeight, view = Math.Max(1, ClientSize.Height);
+        int content = ContentHeight, view = Math.Max(1, ClientSize.Height);
         _scroll.Enabled = content > view;
         _scroll.Minimum = 0;
         _scroll.Maximum = Math.Max(0, content - 1);
@@ -407,14 +421,16 @@ public sealed class ThumbnailGrid : Control
 
     private void SetScroll(int y)
     {
-        int max = Math.Max(0, CurrentLayout.ContentHeight - ClientSize.Height);
+        int max = Math.Max(0, ContentHeight - ClientSize.Height);
         _scroll.Value = Math.Clamp(y, 0, max);
     }
 
     private void EnsureVisible(int index)
     {
         if (index < 0) return;
+        UpdateScrollBar(); // 折り返した名前の分だけ範囲が変わっていることがある
         var r = CurrentLayout.CellBounds(index);
+        if (ExpandedName() is var (expanded, extra) && expanded == index) r.Height += extra;
         if (r.Top - _gap < ScrollY) SetScroll(r.Top - _gap);
         else if (r.Bottom + _gap > ScrollY + ClientSize.Height) SetScroll(r.Bottom + _gap - ClientSize.Height);
     }
@@ -491,17 +507,27 @@ public sealed class ThumbnailGrid : Control
     {
         var p = new Point(client.X, client.Y + ScrollY);
         var layout = CurrentLayout;
+        // 折り返した名前は下のセルの上に重ねて描くので、先に確かめる
+        var (expanded, extra) = ExpandedName();
+        if (expanded >= 0)
+        {
+            var name = NameArea(layout.CellBounds(expanded));
+            name.Height += extra;
+            if (name.Contains(p)) return expanded;
+        }
         int i = layout.IndexAt(p.X, p.Y);
         if (i < 0) return -1;
         var cell = layout.CellBounds(i);
         return ThumbArea(cell).Contains(p) || NameArea(cell).Contains(p) ? i : -1;
     }
 
-    /// <summary>名前の文字が描かれている範囲（中央寄せ。長ければ名前の枠いっぱい）</summary>
+    /// <summary>名前の文字が描かれている範囲（中央寄せ。長ければ名前の枠いっぱい。折り返していれば折り返した全体）</summary>
     private Rectangle NameTextBounds(int index, Rectangle cell)
     {
         var name = NameArea(cell);
-        int textWidth = Math.Min(name.Width, TextRenderer.MeasureText(DisplayName(index, name.Width), Font, Size.Empty, NameFlags).Width);
+        var (expanded, extra) = ExpandedName();
+        if (expanded == index) return new Rectangle(name.X, name.Y, name.Width, name.Height + extra);
+        int textWidth = Math.Min(name.Width, TextRenderer.MeasureText(DisplayName(index, name.Width), Font, Size.Empty, MeasureNameFlags).Width);
         return new Rectangle(name.X + (name.Width - textWidth) / 2, name.Y, textWidth, name.Height);
     }
 
@@ -513,11 +539,20 @@ public sealed class ThumbnailGrid : Control
         g.Clear(BackColor);
         var layout = CurrentLayout;
         var (first, count) = layout.VisibleRange(ScrollY, ClientSize.Height);
+        var (expanded, extra) = ExpandedName();
         for (int i = first; i < first + count; i++)
         {
+            if (i == expanded) continue;
             var cell = layout.CellBounds(i);
             cell.Offset(0, -ScrollY);
             if (cell.IntersectsWith(e.ClipRectangle)) DrawCell(g, i, cell);
+        }
+        // 名前を折り返した項目は、下のセルに重なるので最後に描く（セルが画面の上に隠れていても、はみ出した名前は見えることがある）
+        if (expanded >= 0)
+        {
+            var cell = layout.CellBounds(expanded);
+            cell.Offset(0, -ScrollY);
+            if ((cell with { Height = cell.Height + extra }).IntersectsWith(e.ClipRectangle)) DrawCell(g, expanded, cell, extra);
         }
 
         if (_bandVisible)
@@ -539,7 +574,8 @@ public sealed class ThumbnailGrid : Control
         }
     }
 
-    private void DrawCell(Graphics g, int index, Rectangle cell)
+    /// <param name="extra">名前を折り返して下へ伸ばす高さ（px）。0 なら 1 行</param>
+    private void DrawCell(Graphics g, int index, Rectangle cell, int extra = 0)
     {
         var p = Theme.Current;
         bool selected = _selection.IsSelected(index) || index == _dropFolder; // ドロップ先のフォルダも選択と同じ色で示す
@@ -548,7 +584,7 @@ public sealed class ThumbnailGrid : Control
         {
             // 角の丸い地と、フォーカスがあるときは青い枠（ほかの部品を操作中は地の色だけ）
             float radius = LogicalToDeviceUnits(6);
-            var r = new RectangleF(cell.X + 0.5f, cell.Y + 0.5f, cell.Width - 1, cell.Height - 1);
+            var r = new RectangleF(cell.X + 0.5f, cell.Y + 0.5f, cell.Width - 1, cell.Height + extra - 1);
             Chrome.Icons.FillRounded(g, r, radius, p.SelectionFill);
             if (Focused)
             {
@@ -561,14 +597,14 @@ public sealed class ThumbnailGrid : Control
             }
         }
         if (Focused && index == _selection.Focus)
-            ControlPaint.DrawFocusRectangle(g, Rectangle.Inflate(cell, -3, -3), p.Text, selected ? p.SelectionFill : p.Background);
+            ControlPaint.DrawFocusRectangle(g, Rectangle.Inflate(cell with { Height = cell.Height + extra }, -3, -3), p.Text, selected ? p.SelectionFill : p.Background);
 
         var area = ThumbArea(cell);
         if (IsFolder(index))
         {
             if (IsArchiveTile(index)) DrawArchiveIcon(g, FolderIconBounds(area), CellPath(index));
             else DrawFolderIcon(g, FolderIconBounds(area));
-            DrawName(g, index, cell, nameColor);
+            DrawName(g, index, cell, nameColor, extra);
             return;
         }
 
@@ -596,20 +632,69 @@ public sealed class ThumbnailGrid : Control
 
         if (IsMarked(index)) DrawCheckBadge(g, area);
 
-        DrawName(g, index, cell, nameColor);
+        DrawName(g, index, cell, nameColor, extra);
     }
 
     private const TextFormatFlags NameFlags = TextFormatFlags.HorizontalCenter | TextFormatFlags.EndEllipsis | TextFormatFlags.SingleLine | TextFormatFlags.NoPrefix;
 
-    private void DrawName(Graphics g, int index, Rectangle cell, Color color)
+    // 名前の幅を測るときは EndEllipsis を外す（Size.Empty と一緒に渡すと、どの名前も「…」だけの幅に測られて、
+    // NameFitter がどの名前も収まると判断し、描くときに末尾が「…」で切られて拡張子が見えなくなる）
+    private const TextFormatFlags MeasureNameFlags = NameFlags & ~TextFormatFlags.EndEllipsis;
+
+    private void DrawName(Graphics g, int index, Rectangle cell, Color color, int extra)
     {
         var area = NameArea(cell);
+        if (extra > 0)
+        {
+            area.Height += extra;
+            TextRenderer.DrawText(g, WrappedName(index).Text, Font, area, color, WrappedNameFlags);
+            return;
+        }
         TextRenderer.DrawText(g, DisplayName(index, area.Width), Font, area, color, NameFlags);
+    }
+
+    // ---- 選んだ項目の名前の折り返し（エクスプローラーと同じく、1 行に入りきらない名前を下のセルに重ねて全部出す） ----
+
+    // TextBoxControl: 空白の無い長い名前も、枠の幅で文字の途中から折り返す
+    private const TextFormatFlags WrappedNameFlags =
+        TextFormatFlags.HorizontalCenter | TextFormatFlags.WordBreak | TextFormatFlags.TextBoxControl | TextFormatFlags.NoPrefix;
+
+    private const int MaxWrappedNameLines = 5;
+
+    // 描画・クリックの判定のたびに測り直さないよう、最後に測った 1 件を覚えておく
+    private (string Name, int Width, Font Font, string Text, int Height)? _wrappedName;
+
+    /// <summary>
+    /// 名前を折り返して出す項目と、1 行の高さより下へ伸ばす高さ（px）。無ければ (-1, 0)。
+    /// 選択中でフォーカスのある項目（1 つだけ選んでいればその項目）の名前が 1 行に入りきらないときだけ。名前の入力中は出さない
+    /// </summary>
+    private (int Index, int Extra) ExpandedName()
+    {
+        int i = _selection.Focus;
+        if (i < 0 || i >= CellCount || !_selection.IsSelected(i) || _nameEditor != null) return (-1, 0);
+        int extra = WrappedName(i).Height - Font.Height;
+        return extra > 0 ? (i, extra) : (-1, 0);
+    }
+
+    /// <summary>折り返して出す名前とその高さ。MaxWrappedNameLines 行を超える名前は、拡張子を残して途中を「…」にする</summary>
+    private (string Text, int Height) WrappedName(int index)
+    {
+        string name = CellName(index);
+        int width = NameArea(CurrentLayout.CellBounds(index)).Width;
+        if (_wrappedName is { } c && c.Name == name && c.Width == width && c.Font == Font) return (c.Text, c.Height);
+
+        int max = Font.Height * MaxWrappedNameLines;
+        int Measure(string s) => TextRenderer.MeasureText(s, Font, new Size(width, int.MaxValue), WrappedNameFlags).Height;
+        // NameFitter は「幅に収まるか」で詰めるので、「max の高さに収まれば 0、収まらなければ 1」を幅 0 と比べさせる
+        string text = NameFitter.Fit(name, 0, s => Measure(s) <= max ? 0 : 1, keepExtension: !IsFolder(index) || IsArchiveTile(index));
+        int height = Math.Min(Measure(text), max);
+        _wrappedName = (name, width, Font, text, height);
+        return (text, height);
     }
 
     /// <summary>セルに出す名前。長ければ拡張子を残して途中を「…」にする（普通のフォルダは末尾を「…」）</summary>
     private string DisplayName(int index, int width) =>
-        NameFitter.Fit(CellName(index), width, s => TextRenderer.MeasureText(s, Font, Size.Empty, NameFlags).Width,
+        NameFitter.Fit(CellName(index), width, s => TextRenderer.MeasureText(s, Font, Size.Empty, MeasureNameFlags).Width,
             keepExtension: !IsFolder(index) || IsArchiveTile(index));
 
     /// <summary>フォルダのアイコンの位置（サムネイル枠の中央、枠の 6 割の大きさ）</summary>
@@ -1121,6 +1206,20 @@ public sealed class ThumbnailGrid : Control
         BeginNameEdit(cell);
     }
 
+    /// <summary>
+    /// 選択中の項目が 1 つなら、その名前の入力を始める（F2。エクスプローラーと同じ）。
+    /// 始めたら true。2 つ以上・未選択・ZIP の中では false（呼び出し側は一括の名前の変更などに回す）
+    /// </summary>
+    public bool BeginNameEditOnSelection()
+    {
+        if (ArchiveMode || _selection.Count != 1) return false;
+        int cell = _selection.SelectedIndices.First();
+        _nameEditDelay.Stop();
+        _nameEditWaiting = null;
+        BeginNameEdit(cell);
+        return true;
+    }
+
     private void BeginNameEdit(int cell)
     {
         CancelNameEdit();
@@ -1139,7 +1238,10 @@ public sealed class ThumbnailGrid : Control
         editor.TextChanged += (_, _) => LayoutNameEditor();
         _nameEditor = editor;
         _nameEditPath = CellPath(cell);
-        LayoutNameEditor();
+        // 折り返して出していた名前を 1 行に戻す（入力欄が上に重なる）。はみ出していた分だけスクロールの範囲も変わる
+        // （UpdateScrollBar が入力欄の位置も合わせる）
+        UpdateScrollBar();
+        Invalidate();
         Controls.Add(editor);
         editor.Focus();
         // ファイルは拡張子の前まで、フォルダは全体を選んでおく
@@ -1193,6 +1295,8 @@ public sealed class ThumbnailGrid : Control
             Controls.Remove(editor);
             editor.Dispose();
         });
+        // 名前の折り返しが戻るので、スクロールの範囲を合わせ直す（入力中にウィンドウの大きさが変わると、範囲は 1 行のままになっている）
+        UpdateScrollBar();
         Invalidate();
         if (changed) NameEdited?.Invoke(this, new NameEditedEventArgs(path, isFolder, newName));
     }

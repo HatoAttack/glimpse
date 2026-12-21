@@ -71,6 +71,8 @@ Save (New-Picture 8000 6000 $blue $red 'BIG') (Join-Path $main 'big.jpg') $fmt::
 
 # 別のフォルダ（ドラッグ・コピーの行き先）と ZIP
 Save (New-Picture 400 300 $green $red 'OTHER') (Join-Path $other 'other.png') $fmt::Png
+# 長い名前（一覧で途中を「…」にする・選ぶと折り返して全部出す）
+Save (New-Picture 400 300 $green $blue 'LONG') (Join-Path $other 'screenshot_2026-12-21_long_file_name_to_check_the_thumbnail_grid_v2_final.png') $fmt::Png
 for ($i = 1; $i -le 3; $i++) {
     Save (New-Picture 640 480 $red $green ('Z{0}' -f $i)) (Join-Path $zipSrc ('inzip{0}.jpg' -f $i)) $fmt::Jpeg
 }
