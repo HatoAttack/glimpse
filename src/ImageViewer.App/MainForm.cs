@@ -1276,7 +1276,11 @@ public class MainForm : Form, ICommandHost, ISettingsAccess
             _ = GoUpAsync();
             return true;
         }
-        // F2: フォルダのタイルを 1 つだけ選んでいればフォルダー名の変更（画像を選んでいれば画像の名前の変更コマンド）
+        // F2: 一覧で 1 つだけ選んでいれば、その場で名前を入力する（エクスプローラーと同じ）。
+        // チェックした画像が対象のとき・2 つ以上のときは名前の変更コマンド（連番など）のダイアログ
+        if (keyData == Keys.F2 && _grid.Focused && _target == ActionTarget.Selection && _grid.BeginNameEditOnSelection())
+            return true;
+        // 一覧の外（ツリーなど）で押したときは、フォルダのタイル 1 つならフォルダー名の変更のダイアログ
         if (keyData == Keys.F2 && !_address.Focused && SelectedSingleFolder() != null)
         {
             _ = RenameFolderAsync();
