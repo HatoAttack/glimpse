@@ -1238,8 +1238,10 @@ public sealed class ThumbnailGrid : Control
         editor.TextChanged += (_, _) => LayoutNameEditor();
         _nameEditor = editor;
         _nameEditPath = CellPath(cell);
-        LayoutNameEditor();
-        Invalidate(); // 折り返して出していた名前を 1 行に戻す（入力欄が上に重なる）
+        // 折り返して出していた名前を 1 行に戻す（入力欄が上に重なる）。はみ出していた分だけスクロールの範囲も変わる
+        // （UpdateScrollBar が入力欄の位置も合わせる）
+        UpdateScrollBar();
+        Invalidate();
         Controls.Add(editor);
         editor.Focus();
         // ファイルは拡張子の前まで、フォルダは全体を選んでおく
@@ -1293,6 +1295,8 @@ public sealed class ThumbnailGrid : Control
             Controls.Remove(editor);
             editor.Dispose();
         });
+        // 名前の折り返しが戻るので、スクロールの範囲を合わせ直す（入力中にウィンドウの大きさが変わると、範囲は 1 行のままになっている）
+        UpdateScrollBar();
         Invalidate();
         if (changed) NameEdited?.Invoke(this, new NameEditedEventArgs(path, isFolder, newName));
     }
