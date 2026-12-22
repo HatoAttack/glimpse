@@ -35,6 +35,16 @@ public static class Icons
         p.AddLines(new PointF[] { new(3.5f, 7.5f), new(8, 3), new(12.5f, 7.5f) });
     });
 
+    /// <summary>ターミナル（枠の中に「>_」）</summary>
+    public static readonly IconPainter Terminal = (g, r, c) => Stroke(g, r, c, 1.4f, p =>
+    {
+        p.AddRectangle(new RectangleF(1.5f, 2.5f, 13, 11));
+        p.StartFigure();
+        p.AddLines(new PointF[] { new(4.5f, 5.8f), new(6.7f, 8), new(4.5f, 10.2f) });
+        p.StartFigure();
+        p.AddLine(8.5f, 10.2f, 11.5f, 10.2f);
+    });
+
     public static readonly IconPainter ChevronDown = (g, r, c) => Stroke(g, r, c, 1.8f, p => p.AddLines(new PointF[] { new(4, 6), new(8, 10), new(12, 6) }));
 
     /// <summary>サムネイルの大きさ（フッターのスライダーの横）</summary>
@@ -141,6 +151,13 @@ public static class Icons
         p.AddLine(4, 4, 12, 12);
         p.StartFigure();
         p.AddLine(12, 4, 4, 12);
+    });
+
+    public static readonly IconPainter Plus = (g, r, c) => Stroke(g, r, c, 1.6f, p =>
+    {
+        p.AddLine(8, 3, 8, 13);
+        p.StartFigure();
+        p.AddLine(3, 8, 13, 8);
     });
 
     /// <summary>⋯（その他）</summary>

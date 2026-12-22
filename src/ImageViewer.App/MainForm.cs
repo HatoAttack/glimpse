@@ -63,7 +63,13 @@ public class MainForm : Form, ICommandHost, ISettingsAccess
     private readonly FolderLoader _loader;
 
     // ---- ファイラ（移動） ----
-    private readonly NavigationHistory _history = new();
+    // タブ。一覧などの部品は共用で、切り替えるとそのタブのフォルダを開き直す
+    private readonly FolderTabs _tabs = new();
+    private readonly TabBar _tabBar = new() { Visible = false };
+    private FolderTab? _switchingTo; // 切り替えの読み込み中のタブ（Ctrl+Tab を続けて押したら、その次へ進む）
+    private int _loadVersion;        // フォルダを開くたびに増やす
+    private readonly List<ToolStripMenuItem> _manyTabsItems = new(); // タブが 2 つ以上のときだけ使えるメニュー
+    private NavigationHistory _history => _tabs.Active.History;
     private readonly FolderTree _tree = new() { Dock = DockStyle.Fill };
     private readonly TextBox _address = new()
     {
@@ -75,6 +81,7 @@ public class MainForm : Form, ICommandHost, ISettingsAccess
     private readonly IconButton _backButton = new() { Icon = Icons.Back, AccessibleName = "戻る" };
     private readonly IconButton _forwardButton = new() { Icon = Icons.Forward, AccessibleName = "進む" };
     private readonly IconButton _upButton = new() { Icon = Icons.Up, AccessibleName = "上のフォルダへ" };
+    private readonly IconButton _terminalButton = new() { Icon = Icons.Terminal, AccessibleName = "PowerShell で開く", Enabled = false };
     private readonly ToolTip _toolTip = new();
     private ToolStripMenuItem _backItem = null!, _forwardItem = null!, _upItem = null!;
 
@@ -128,7 +135,7 @@ public class MainForm : Form, ICommandHost, ISettingsAccess
         _settings.HomeFolder is string h && Directory.Exists(h) ? h : Environment.GetFolderPath(Environment.SpecialFolder.MyPictures);
 
     /// <summary>移動の種類（履歴の扱いが変わる）</summary>
-    private enum NavKind { New, Back, Forward, Reload }
+    private enum NavKind { New, Back, Forward, Reload, Tab }
 
     public MainForm(string? initialFolder = null)
     {
@@ -148,7 +155,7 @@ public class MainForm : Form, ICommandHost, ISettingsAccess
         ApplySaveQuality();
         ApplyListingSettings();
         RegisterCommands();
-        _addressBox = new AddressBox(_address);
+        _addressBox = new AddressBox(_address, _terminalButton);
         _jumper = new JumpController(this, _address, _addressBox, this, () => _folder, () => Favorites, FindCommands);
         // 開いているフォルダの外での変化（削除・追加・編集）を見張り、落ち着いたら読み直す
         _watcher = new FolderWatcher(this);
@@ -171,6 +178,8 @@ public class MainForm : Form, ICommandHost, ISettingsAccess
         _grid.OrderChanged += (_, _) => SaveManualOrder();
         _grid.FolderDropped += async (_, folder) => await LoadFolderAsync(folder);
         _grid.FolderActivated += async (_, dir) => await LoadFolderAsync(dir.FullName);
+        _grid.FolderOpenInNewTab += async (_, dir) => await OpenInNewTabAsync(dir.FullName);
+        _tree.FolderMiddleClicked += async (_, path) => await OpenInNewTabAsync(path);
         _grid.MouseDown += OnMouseBackForward;
         _tree.MouseDown += OnMouseBackForward;
         _tree.FolderSelected += async (_, path) =>
@@ -230,10 +239,12 @@ public class MainForm : Form, ICommandHost, ISettingsAccess
         SetUpQuickLook();
         SetUpCompare();
 
-        // Dock は後から追加したものから順に場所を取るので、Fill → 右の詳細パネル → ツールバー → フッター の順に追加
+        // Dock は後から追加したものから順に場所を取るので、Fill → 右の詳細パネル → タブ → ツールバー → フッター の順に追加
         _mainMenu = BuildMainMenu();
         Controls.Add(_split);
         Controls.Add(_inspector);
+        SetUpTabBar();
+        Controls.Add(_tabBar);
         Controls.Add(BuildToolBar());
         Controls.Add(_footer);
         _inspector.Visible = _inspectorButton.Active = _settings.InspectorVisible ?? true;
@@ -726,7 +737,8 @@ public class MainForm : Form, ICommandHost, ISettingsAccess
 
         // 古いパスを覚えているもの（ツリー・戻る / 進む・フォルダジャンプ・ホーム）を新しいパスに付け替える
         _tree.FolderRenamed(oldPath, newPath);
-        _history.Retarget(oldPath, newPath);
+        _tabs.Retarget(oldPath, newPath);
+        UpdateTabBar();
         _jumper.Service.FolderRenamed(oldPath, newPath);
         if (_settings.HomeFolder is string home && FolderListing.Retarget(home, oldPath, newPath) is string newHome) SetHome(newHome);
         if (FavoriteFolders.Retarget(Favorites, oldPath, newPath) is { } favorites) UpdateFavorites(favorites);
@@ -807,11 +819,13 @@ public class MainForm : Form, ICommandHost, ISettingsAccess
                      (_menuButton, "メニュー (Alt)"), (_sidebarButton, "サイドバーの表示 / 非表示"),
                      (_backButton, "戻る (Alt+←)"), (_forwardButton, "進む (Alt+→)"), (_upButton, "上のフォルダへ (Alt+↑ / Backspace)"),
                      (_sortButton, "並び順"), (_inspectorButton, "詳細パネル (Ctrl+I)"),
+                     (_terminalButton, "今のフォルダを PowerShell で開く (Ctrl+T)"),
                  })
             _toolTip.SetToolTip(button, tip);
         _toolbar.AddLeft(_menuButton, _sidebarButton, ToolBar.Separator, _backButton, _forwardButton, _upButton);
         _toolbar.SetFill(_addressBox);
         _addressBox.SegmentClicked += async (_, path) => await LoadFolderAsync(path);
+        _terminalButton.Click += (_, _) => OpenTerminal(_folder);
         _toolbar.AddRight(_sortButton, _inspectorButton);
         _inspectorButton.Click += (_, _) => ToggleDetails();
         _toolbar.MouseDown += OnMouseBackForward;
@@ -1137,8 +1151,12 @@ public class MainForm : Form, ICommandHost, ISettingsAccess
             if (target != null) MoveFavorite(target, +1);
         });
         var terminal = new ToolStripMenuItem("PowerShell で開く", null, (_, _) => OpenTerminal(target));
+        var newTab = new ToolStripMenuItem("新しいタブで開く", null, async (_, _) =>
+        {
+            if (target != null) await OpenInNewTabAsync(target);
+        });
         var menu = new ContextMenuStrip();
-        menu.Items.AddRange(new ToolStripItem[] { add, remove, up, down, new ToolStripSeparator(), terminal });
+        menu.Items.AddRange(new ToolStripItem[] { newTab, new ToolStripSeparator(), add, remove, up, down, new ToolStripSeparator(), terminal });
         menu.Opening += (_, e) =>
         {
             target = _tree.TakeMenuTarget();
@@ -1259,6 +1277,7 @@ public class MainForm : Form, ICommandHost, ISettingsAccess
         _backButton.Enabled = _backItem.Enabled = _history.CanGoBack;
         _forwardButton.Enabled = _forwardItem.Enabled = _history.CanGoForward;
         _upButton.Enabled = _upItem.Enabled = _folder != null && FolderListing.Parent(_folder) != null;
+        _terminalButton.Enabled = _folder != null;
     }
 
     /// <summary>マウスの戻る / 進むボタン</summary>
@@ -1618,6 +1637,7 @@ public class MainForm : Form, ICommandHost, ISettingsAccess
         _toolbar.ApplyTheme();
         _footer.ApplyTheme();
         _addressBox.ApplyTheme();
+        _tabBar.ApplyTheme();
         _split.BackColor = p.Background;
         _split.Panel1.BackColor = p.Border;
         _split.Panel2.BackColor = p.Background;
@@ -1778,6 +1798,7 @@ public class MainForm : Form, ICommandHost, ISettingsAccess
             openLast,
             new ToolStripSeparator(),
             _favoritesMenu,
+            BuildTabMenu(),
             new ToolStripSeparator(),
             new ToolStripMenuItem("アドレスバーに入力(&A)", null, (_, _) => _addressBox.BeginEdit()) { ShortcutKeys = Keys.Control | Keys.L },
             new ToolStripMenuItem("フォルダへジャンプ(&J)", null, (_, _) => StartJump()) { ShortcutKeys = Keys.Control | Keys.J },
@@ -1929,8 +1950,12 @@ public class MainForm : Form, ICommandHost, ISettingsAccess
         var newFolder = NewFolderItem(new ToolStripMenuItem("新しいフォルダー...") { ShortcutKeyDisplayString = "Ctrl+N" });
         var renameFolder = RenameFolderItem("フォルダー名の変更...");
         var terminal = new ToolStripMenuItem("ここで PowerShell を開く", null, (_, _) => OpenTerminal(_folder)) { ShortcutKeyDisplayString = "Ctrl+T" };
+        var openInTab = new ToolStripMenuItem("新しいタブで開く", null, async (_, _) =>
+        {
+            if (SelectedSingleFolder() is { } dir) await OpenInNewTabAsync(dir.FullName);
+        }) { ShortcutKeyDisplayString = "Alt+ダブルクリック" };
         var folderSeparator = new ToolStripSeparator();
-        _contextMenu.Items.AddRange(new ToolStripItem[] { newFolder, renameFolder, terminal, folderSeparator });
+        _contextMenu.Items.AddRange(new ToolStripItem[] { openInTab, newFolder, renameFolder, terminal, folderSeparator });
 
         var checkMenu = new ToolStripMenuItem("チェック");
         checkMenu.DropDownItems.Add(new ToolStripMenuItem("チェックを付ける", null, (_, _) => _grid.SetMarkOnSelected(true))
@@ -1964,7 +1989,7 @@ public class MainForm : Form, ICommandHost, ISettingsAccess
             UpdateCommandEnabled();
             // 新しいフォルダーは画像を選んでいないとき、フォルダー名の変更はフォルダーを 1 つだけ選んでいるときだけ出す
             newFolder.Visible = terminal.Visible = _grid.SelectedImages.Count == 0;
-            renameFolder.Visible = SelectedSingleFolder() != null;
+            openInTab.Visible = renameFolder.Visible = SelectedSingleFolder() != null;
             folderSeparator.Visible = newFolder.Visible || renameFolder.Visible;
             rotateMenu.Enabled = rotateMenu.DropDownItems.Cast<ToolStripItem>().Any(i => i.Enabled);
         };
@@ -2020,6 +2045,7 @@ public class MainForm : Form, ICommandHost, ISettingsAccess
         foreach (var (button, cmd) in _actionButtons)
             button.Enabled = CanRun(cmd, paths);
         if (_rotateButton != null) _rotateButton.Enabled = _rotateMenu.Items.Cast<ToolStripItem>().Any(i => i.Enabled);
+        foreach (var item in _manyTabsItems) item.Enabled = _tabs.Items.Count > 1;
         bool oneFolder = SelectedSingleFolder() != null && !_inArchive;
         foreach (var item in _renameFolderItems) item.Enabled = oneFolder;
         foreach (var item in _newFolderItems) item.Enabled = _folder != null && !_inArchive;
@@ -2195,7 +2221,7 @@ public class MainForm : Form, ICommandHost, ISettingsAccess
         // 消えた・移ったフォルダは、古いパスを覚えているもの（ツリー・戻る / 進む）から外す。
         // 今の一覧に無いものも（フォルダを切り取ってから、別のフォルダで貼り付けたとき）
         _tree.FoldersRemoved(gone);
-        _history.Remove(gone);
+        _tabs.Remove(gone);
         UpdateNavigationState();
         // フォルダのタイル（ZIP も）を一覧から外す
         int firstFolder = _grid.Folders.ToList().FindIndex(d => gone.Contains(d.FullName));
@@ -2270,11 +2296,9 @@ public class MainForm : Form, ICommandHost, ISettingsAccess
             await LoadFolderAsync(folder, NavKind.Reload, quiet: true);
             return;
         }
-        string? parent = Path.GetDirectoryName(Path.TrimEndingDirectorySeparator(folder));
-        while (parent != null && !Directory.Exists(parent)) parent = Path.GetDirectoryName(parent);
-        if (parent == null) return;
+        if (ExistingParent(folder) is not { } parent) return;
         await LoadFolderAsync(parent);
-        Notify($"{Path.GetFileName(Path.TrimEndingDirectorySeparator(folder))} が無くなったので、上のフォルダを開きました");
+        NotifyMovedToParent(folder);
     }
 
     public async void RequestRefresh()
@@ -2291,15 +2315,19 @@ public class MainForm : Form, ICommandHost, ISettingsAccess
     }
 
     /// <param name="quiet">外での変化を受けた読み直し（「読み込み中…」を出さず、読めなければフッターに出すだけ）</param>
-    private async Task LoadFolderAsync(string folder, NavKind kind = NavKind.New, bool quiet = false)
+    /// <param name="tab">開くタブ（無ければ今のタブ）。ほかのタブ・新しいタブなら、読めてからそのタブに切り替える（読めなければ今のタブのまま）</param>
+    private async Task LoadFolderAsync(string folder, NavKind kind = NavKind.New, bool quiet = false, FolderTab? tab = null)
     {
+        tab ??= _tabs.Active;
+        bool reload = tab == _tabs.Active && string.Equals(_folder, folder, StringComparison.OrdinalIgnoreCase);
         // 別のフォルダへ移ると 1 枚表示は閉じるので、保存していない補正があれば先に聞く（やめたらツリーの選択を今のフォルダに戻す）
-        if (!string.Equals(_folder, folder, StringComparison.OrdinalIgnoreCase) && !await ConfirmUnsavedAdjustAsync())
+        if (!reload && !await ConfirmUnsavedAdjustAsync())
         {
             if (_folder != null) await _tree.RevealAsync(_folder);
             return;
         }
-        bool reload = string.Equals(_folder, folder, StringComparison.OrdinalIgnoreCase);
+        reload = tab == _tabs.Active && string.Equals(_folder, folder, StringComparison.OrdinalIgnoreCase); // 聞いている間に変わっていないか
+        int version = ++_loadVersion;
         if (!reload) _noticeActive = false; // 別のフォルダへ移ったら、前のフォルダでのお知らせは消す
         // 別のフォルダへ移る間は見張りを止める（前のフォルダの変化で読み直して、移る途中の読み込みを打ち切らないように）
         if (!reload) _watcher.Watch(null);
@@ -2311,6 +2339,18 @@ public class MainForm : Form, ICommandHost, ISettingsAccess
         }
         catch (Exception ex)
         {
+            // 切り替え先のタブのフォルダが、見ていない間に無くなっていた: 残っている上のフォルダを開く
+            if (kind == NavKind.Tab)
+            {
+                string? parent = await Task.Run(() => FolderListing.CanOpen(folder) ? null : ExistingParent(folder));
+                if (version != _loadVersion) return; // 確かめている間に別のフォルダが開かれた
+                if (parent != null)
+                {
+                    await LoadFolderAsync(parent, tab: tab);
+                    if (_tabs.Active == tab) NotifyMovedToParent(folder);
+                    return;
+                }
+            }
             _watcher.Watch(_inArchive ? null : _folder); // 今のフォルダのまま
             if (quiet)
             {
@@ -2323,10 +2363,26 @@ public class MainForm : Form, ICommandHost, ISettingsAccess
         }
         // 読んでいる間に別のフォルダが開かれた（古い結果は出さない。見張りも、後から開いたほうに任せる）
         if (contents == null) return;
+        // 読んでいる間にそのタブが閉じられた: 今のタブのまま
+        if (tab.Closed)
+        {
+            _watcher.Watch(_inArchive ? null : _folder);
+            UpdateCommandStates();
+            return;
+        }
         var (folders, files, mode, inArchive) = contents;
+        if (tab != _tabs.Active)
+        {
+            // 離れるタブの状態を覚えてから切り替える。1 枚表示・比較は閉じる（同じフォルダのタブでも）
+            if (_folder != null) _history.Navigate(_folder); // 戻る / 進む の途中で切り替えたら、開いているフォルダに合わせ直す
+            _tabs.Active.View = _grid.CaptureState();
+            _quickLook.ItemsChanged(Array.Empty<ImageFile>());
+            _compare.Close();
+            _tabs.Activate(tab);
+        }
 
         if (!reload) ClearUndo();
-        _folder = folder;
+        _folder = tab.Folder = folder;
         // ZIP の中は見張らない（ZIP が外で書き換えられたら F5 で読み直す）。ZIP の外へ出たら開いていた ZIP を閉じる
         if (_inArchive && !inArchive) ZipStore.CloseAll();
         _inArchive = _grid.ArchiveMode = _quickLook.ArchiveMode = inArchive;
@@ -2339,14 +2395,108 @@ public class MainForm : Form, ICommandHost, ISettingsAccess
             _jumper.RecordVisit(folder);
         }
         UpdateSortChecks();
-        _grid.SetContents(folders, files, reload);
+        UpdateTabBar(); // 一覧の高さが変わるので、スクロール位置を戻す前に
+        _grid.SetContents(folders, files, reload, restore: kind == NavKind.Tab ? tab.View : null);
         if (!_address.Focused) _address.Text = folder;
         _addressBox.Path = folder;
         if (!reload) _ = _tree.RevealAsync(folder);
-        string title = Path.GetFileName(Path.TrimEndingDirectorySeparator(folder));
-        Text = $"{(title.Length > 0 ? title : folder)} - {AppTitle}";
+        Text = $"{FolderTitle(folder)} - {AppTitle}";
         UpdateNavigationState();
         UpdateCommandStates();
+    }
+
+    /// <summary>タイトル・タブに出す名前（ドライブならパスのまま）</summary>
+    private static string FolderTitle(string folder) =>
+        Path.GetFileName(Path.TrimEndingDirectorySeparator(folder)) is { Length: > 0 } name ? name : folder;
+
+    /// <summary>無くなったフォルダの、残っている一番近い上のフォルダ（無ければ null）</summary>
+    private static string? ExistingParent(string folder)
+    {
+        string? parent = Path.GetDirectoryName(Path.TrimEndingDirectorySeparator(folder));
+        while (parent != null && !Directory.Exists(parent)) parent = Path.GetDirectoryName(parent);
+        return parent;
+    }
+
+    private void NotifyMovedToParent(string gone) => Notify($"{FolderTitle(gone)} が無くなったので、上のフォルダを開きました");
+
+    // ---- タブ ----
+
+    private void SetUpTabBar()
+    {
+        _tabBar.TabSelected += async (_, i) => await SwitchTabAsync(_tabs.Items[i]);
+        _tabBar.TabCloseRequested += async (_, i) => await CloseTabAsync(_tabs.Items[i]);
+        _tabBar.NewTabRequested += async (_, _) => await NewTabAsync();
+    }
+
+    private ToolStripMenuItem BuildTabMenu()
+    {
+        var menu = new ToolStripMenuItem("タブ(&T)");
+        menu.DropDownItems.Add(new ToolStripMenuItem("新しいタブ(&N)", null, async (_, _) => await NewTabAsync())
+            { ShortcutKeys = Keys.Control | Keys.Shift | Keys.T });
+        _manyTabsItems.Add(new ToolStripMenuItem("タブを閉じる(&C)", null, async (_, _) => await CloseTabAsync(_tabs.Active))
+            { ShortcutKeys = Keys.Control | Keys.W });
+        _manyTabsItems.Add(new ToolStripMenuItem("次のタブ(&X)", null, async (_, _) => await StepTabAsync(+1))
+            { ShortcutKeys = Keys.Control | Keys.Tab });
+        _manyTabsItems.Add(new ToolStripMenuItem("前のタブ(&P)", null, async (_, _) => await StepTabAsync(-1))
+            { ShortcutKeys = Keys.Control | Keys.Shift | Keys.Tab });
+        menu.DropDownItems.AddRange(_manyTabsItems.ToArray<ToolStripItem>());
+        return menu;
+    }
+
+    /// <summary>タブの並びを描き直す。1 つだけなら隠す</summary>
+    private void UpdateTabBar()
+    {
+        _tabBar.SetTabs(_tabs.Items.Select(t => (FolderTitle(t.Folder ?? ""), t.Folder ?? "")).ToList(), _tabs.ActiveIndex);
+        _tabBar.Visible = _tabs.Items.Count > 1;
+        foreach (var item in _manyTabsItems) item.Enabled = _tabs.Items.Count > 1;
+    }
+
+    /// <summary>新しいタブでホームを開く（ホームが開けなければ今のフォルダ）</summary>
+    private Task NewTabAsync() => OpenInNewTabAsync(FolderListing.CanOpen(HomeFolder) ? HomeFolder : _folder);
+
+    private async Task OpenInNewTabAsync(string? folder)
+    {
+        if (folder == null) return;
+        LeaveAddress();
+        // まだ何も開いていなければ、空のタブを残さずそこで開く
+        await LoadFolderAsync(folder, tab: _folder == null ? null : new FolderTab());
+    }
+
+    private async Task SwitchTabAsync(FolderTab tab)
+    {
+        if (tab.Folder == null || (tab == _tabs.Active && _switchingTo == null)) return;
+        _switchingTo = tab;
+        LeaveAddress();
+        try
+        {
+            // 切り替えの途中で今のタブに戻したら、読み直して切り替えを打ち切る
+            await LoadFolderAsync(tab.Folder, tab == _tabs.Active ? NavKind.Reload : NavKind.Tab, tab: tab);
+        }
+        finally
+        {
+            if (_switchingTo == tab) _switchingTo = null;
+        }
+    }
+
+    private Task StepTabAsync(int delta) => SwitchTabAsync(_tabs.Next(_switchingTo ?? _tabs.Active, delta));
+
+    /// <summary>タブを閉じる（最後の 1 つは閉じない）。今のタブなら、となりのタブに切り替わってから閉じる</summary>
+    private async Task CloseTabAsync(FolderTab tab)
+    {
+        if (tab == _tabs.Active)
+        {
+            if (_tabs.After(tab) is not { } next) return;
+            await SwitchTabAsync(next); // 補正の保存でやめた・開けなかったときは今のタブのまま
+        }
+        if (_tabs.Close(tab)) UpdateTabBar();
+    }
+
+    /// <summary>アドレスバーの入力をやめて一覧へ（読み込み後に、アドレスバーが移動先のパスに更新される）</summary>
+    private void LeaveAddress()
+    {
+        _favoriteOpenVersion++; // 確かめている途中のお気に入りは開かない（後から選んだタブのほうを出す）
+        _jumper.Hide();
+        if (_address.Focused) _grid.Focus();
     }
 
     // ---- 並び順 ----

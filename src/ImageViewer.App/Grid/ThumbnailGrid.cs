@@ -82,6 +82,10 @@ public sealed class ThumbnailGrid : Control
     /// <summary>フォルダのタイルをダブルクリックまたは Enter（そのフォルダへ移動）</summary>
     public event EventHandler<DirectoryInfo>? FolderActivated;
 
+    /// <summary>フォルダのタイルを新しいタブで開く（Alt+ダブルクリック・中クリック）</summary>
+    public event EventHandler<DirectoryInfo>? FolderOpenInNewTab;
+    private int _middleDown = -1;
+
     /// <summary>サムネイルの表示サイズを変えられる範囲（論理 px。DPI は掛ける前）</summary>
     public const int MinThumbnailSize = 64, MaxThumbnailSize = 320, ThumbnailSizeStep = 16;
 
@@ -160,9 +164,10 @@ public sealed class ThumbnailGrid : Control
         SetContents(_folders, items, reload, renamed);
 
     /// <param name="reload">同じフォルダの読み直し（F5・並べ替え・リネーム後）なら true。チェック・選択・スクロール位置を引き継ぐ</param>
+    /// <param name="restore">タブを切り替えて戻ってきたとき: 前に CaptureState で覚えたチェック・選択・スクロール位置に戻す（無くなったものは外す）</param>
     /// <param name="renamed">名前を変えたファイル（元のパス → 新しいパス）。チェックと選択を付け替える</param>
     public void SetContents(IReadOnlyList<DirectoryInfo> folders, IReadOnlyList<ImageFile> items, bool reload = false,
-        IReadOnlyDictionary<string, string>? renamed = null)
+        IReadOnlyDictionary<string, string>? renamed = null, GridState? restore = null)
     {
         EndBand();
         CancelNameEdit(); // 読み直しで項目が入れ替わるので、入力中の名前は捨てる
@@ -172,6 +177,14 @@ public sealed class ThumbnailGrid : Control
         string? focusPath = reload && focusCell >= 0 && focusCell < CellCount ? Map(CellPath(focusCell)) : null;
         if (renamed != null) _marks.Remap(renamed);
         int scrollY = reload ? ScrollY : 0;
+        if (restore != null)
+        {
+            selectedPaths = restore.Selected.ToList();
+            focusPath = restore.Focus;
+            scrollY = restore.ScrollY;
+            _marks.Clear();
+            _marks.Set(restore.Marked, true);
+        }
 
         _folders = folders;
         _items = items;
@@ -180,7 +193,7 @@ public sealed class ThumbnailGrid : Control
         for (int i = 0; i < CellCount; i++) _indexByPath[CellPath(i)] = i;
 
         _selection.Reset(CellCount);
-        if (reload)
+        if (reload || restore != null)
         {
             _marks.Retain(items.Select(f => f.FullName));
             _selection.Select(selectedPaths.Where(_indexByPath.ContainsKey).Select(p => _indexByPath[p]));
@@ -199,6 +212,13 @@ public sealed class ThumbnailGrid : Control
         MarksChanged?.Invoke(this, EventArgs.Empty);
         ContentsChanged?.Invoke(this, EventArgs.Empty);
     }
+
+    /// <summary>今のチェック・選択・スクロール位置（SetContents の restore に渡すと戻る）</summary>
+    public GridState CaptureState() => new(
+        _selection.SelectedIndices.Select(CellPath).ToList(),
+        _selection.Focus >= 0 && _selection.Focus < CellCount ? CellPath(_selection.Focus) : null,
+        MarkedImages.Select(f => f.FullName).ToList(),
+        ScrollY);
 
     public void SelectAll()
     {
@@ -796,6 +816,7 @@ public sealed class ThumbnailGrid : Control
         Focus();
         int index = HitTest(e.Location);
         bool ctrl = (ModifierKeys & Keys.Control) != 0, shift = (ModifierKeys & Keys.Shift) != 0;
+        _middleDown = e.Button == MouseButtons.Middle ? index : -1;
 
         if (e.Button == MouseButtons.Left)
         {
@@ -855,6 +876,12 @@ public sealed class ThumbnailGrid : Control
     protected override void OnMouseUp(MouseEventArgs e)
     {
         base.OnMouseUp(e);
+        if (e.Button == MouseButtons.Middle)
+        {
+            int index = HitTest(e.Location);
+            if (index >= 0 && index == _middleDown && IsFolder(index)) FolderOpenInNewTab?.Invoke(this, _folders[index]);
+            _middleDown = -1;
+        }
         if (e.Button != MouseButtons.Left) return;
         EndBand();
         _dragCandidate = false;
@@ -887,7 +914,9 @@ public sealed class ThumbnailGrid : Control
         _nameEditDelay.Stop();
         _nameEditWaiting = null;
         int index = HitTest(e.Location);
-        if (e.Button == MouseButtons.Left && index >= 0) Activate(index);
+        if (e.Button != MouseButtons.Left || index < 0) return;
+        if (IsFolder(index) && ModifierKeys == Keys.Alt) FolderOpenInNewTab?.Invoke(this, _folders[index]);
+        else Activate(index);
     }
 
     private void Activate(int cell)
