@@ -126,6 +126,9 @@ Directory.Delete(dir, true);
 NavigationTests.Run(Check, dir);
 Directory.Delete(dir, true);
 
+// ---- タブ ----
+TabTests.Run(Check);
+
 // ---- フォルダジャンプ ----
 JumpTests.Run(Check, dir);
 Directory.Delete(dir, true);

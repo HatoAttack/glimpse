@@ -24,6 +24,9 @@ public sealed class FolderTree : TreeView
     /// <summary>ユーザーがツリーでフォルダを選んだ（マウスは即時、キー操作は少し待ってから）</summary>
     public event EventHandler<string>? FolderSelected;
 
+    /// <summary>フォルダが中クリックされた（新しいタブで開く）</summary>
+    public event EventHandler<string>? FolderMiddleClicked;
+
     /// <summary>フォルダに画像・ファイルがドロップされた（移動 / コピーは本体が行う）</summary>
     public event EventHandler<FileDrop>? FilesDroppedOnFolder;
 
@@ -163,6 +166,7 @@ public sealed class FolderTree : TreeView
     {
         base.OnMouseDown(e);
         if (e.Button == MouseButtons.Right) _menuTarget = (true, GetNodeAt(e.Location));
+        if (e.Button == MouseButtons.Middle && GetNodeAt(e.Location)?.Tag is string path) FolderMiddleClicked?.Invoke(this, path);
     }
 
     /// <summary>ダウンロードフォルダ（場所を変えている人もいるので既知フォルダの API で取る）</summary>

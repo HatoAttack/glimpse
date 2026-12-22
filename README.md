@@ -53,6 +53,7 @@
 | ごみ箱へ削除 | Del |
 | フォルダジャンプ | Ctrl+J でフォルダ名の一部を入力（例: `2024 旅行`） |
 | お気に入りのフォルダ | フォルダツリーで右クリック →「お気に入りに追加」。Ctrl+1〜9 で開く（ツリー・☰ → 移動・アドレスバーからも） |
+| タブ | Ctrl+Shift+T で新しいタブ、フォルダを Alt+ダブルクリック（または中クリック）で新しいタブに開く。Ctrl+Tab で切り替え、Ctrl+W で閉じる |
 | PowerShell を開く | Ctrl+T で今のフォルダを開いた PowerShell を起動（PowerShell 7 / Windows PowerShell / Windows Terminal から選べる） |
 | コマンドを探す | Ctrl+L で「>」に続けて入力 |
 | 詳細情報 | Ctrl+I（撮影日時・カメラ・レンズなど） |

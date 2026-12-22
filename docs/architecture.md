@@ -74,6 +74,7 @@ flowchart LR
 | クラス | 持つもの・すること | しないこと |
 |---|---|---|
 | [`MainForm`](../src/ImageViewer.App/MainForm.cs) | 開いているフォルダ（`_folder`・`_inArchive`）、並び順、戻る / 進むの履歴、名前の変更の「元に戻す」、設定（`AppSettings`）。部品の組み立てとイベントの配線、メニュー、コマンドの実行と結果の反映（`ICommandHost`・`ISettingsAccess` の実装） | 画像の読み込み・サムネイル・検索の中身（それぞれの持ち主に任せる） |
+| [`FolderTabs`](../src/ImageViewer.App/Filer/FolderTabs.cs) | タブの並びと今のタブ。タブごとの場所・戻る / 進むの履歴・一覧の状態（`GridState`） | 画面の部品を持つこと（一覧・1 枚表示などは全タブで共用）。表示は [`TabBar`](../src/ImageViewer.App/Chrome/TabBar.cs) |
 | [`FolderLoader`](../src/ImageViewer.Core/Navigation/FolderLoader.cs) | フォルダ（ZIP の中も）の一覧を別スレッドで読み、並び順を当てる。続けて頼まれたら最後の結果だけを返す | 画面の更新（結果を返すだけ） |
 | [`FolderWatcher`](../src/ImageViewer.App/Filer/FolderWatcher.cs) | 開いているフォルダの外での変化を見張り、落ち着いてから `Changed` を 1 回出す（UI スレッドで） | 読み直し（MainForm が `LoadFolderAsync` を reload で呼ぶ） |
 | [`ThumbnailGrid`](../src/ImageViewer.App/Grid/ThumbnailGrid.cs) | 一覧の表示・選択・チェック・ドラッグ（並べ替え・外へのドラッグ・ドロップ）・名前の入力。見えている分のサムネイルを要求する | ファイルの書き換え（ドロップや名前の変更は MainForm へイベントで渡す） |
@@ -87,7 +88,7 @@ flowchart LR
 
 ## フォルダを開く流れ
 
-ツリー・アドレスバー・フォルダジャンプ・戻る / 進む・ドロップ・外での変化は、どれも `MainForm.LoadFolderAsync` に集まる。
+ツリー・アドレスバー・フォルダジャンプ・戻る / 進む・ドロップ・タブの切り替え・外での変化は、どれも `MainForm.LoadFolderAsync` に集まる。
 
 ```mermaid
 sequenceDiagram
@@ -132,6 +133,7 @@ sequenceDiagram
 
 - **別のフォルダへ移る前に、保存していない補正を確かめる。** 1 枚表示は移ると閉じるので、先に `ConfirmUnsavedAdjustAsync` で聞く。ウィンドウを閉じるとき（`FormClosing`）も同じ
 - **移る間は見張りを止める。** 前のフォルダの変化で読み直しが始まると、移る途中の読み込みが打ち切られる
+- **タブは、フォルダを読めてから切り替える。** `LoadFolderAsync` に開くタブを渡し、一覧が届いたところで、離れるタブの状態を覚えて（`ThumbnailGrid.CaptureState`）から今のタブを替える。読めなかった・後から別のフォルダが頼まれた・その間に閉じられたときは、今のタブのまま。見ていないタブは見張らず、戻ったときに読み直す
 - **読み直し（reload）では選択・チェック・スクロール位置を引き継ぐ**（`ThumbnailGrid.SetContents` の `reload`）。別のフォルダへ移ったときは引き継がない
 - **コマンドの結果を待つ間に別のフォルダへ移っていたら、反映しない。** `FilesAddedAsync` は通知されたフォルダが今のフォルダと違えば何もしない
 
@@ -184,7 +186,7 @@ MainForm.cs・QuickLookView.cs・ThumbnailGrid.cs は千行を超えるので、
 | 保存・画像の形式 | [`ImageSaver`](../src/ImageViewer.Core/Editing/ImageSaver.cs)、[`SourceGuard`](../src/ImageViewer.Core/Editing/SourceGuard.cs)、[`ImageLoader`](../src/ImageViewer.Core/Imaging/ImageLoader.cs)、[`ImageFormats`](../src/ImageViewer.Core/Imaging/ImageFormats.cs) | 上の「保存とファイル操作の約束」。テストの `SaveTests`・`LoaderTests`。manual-test の 2 節と 5 節 |
 | 一覧の見た目・操作 | [`ThumbnailGrid`](../src/ImageViewer.App/Grid/ThumbnailGrid.cs)（並べ方は `GridLayout`、選択は `SelectionModel`、チェックは `MarkSet`） | 見えている分だけ要求しているか（`RequestThumbnails`）。読み直しで選択・チェックが残るか。manual-test の 1 節と 3 節 |
 | 1 枚表示・比較 | [`QuickLookView`](../src/ImageViewer.App/Viewer/QuickLookView.cs)、[`CompareView`](../src/ImageViewer.App/Viewer/CompareView.cs)、`MainForm.SetUpQuickLook` | 上の「Bitmap の持ち主と Dispose」。保存していない補正の確認。manual-test の 2 節と E1・E2・F4 |
-| フォルダの読み込み・移動 | `MainForm.LoadFolderAsync`、[`FolderLoader`](../src/ImageViewer.Core/Navigation/FolderLoader.cs)、[`FolderListing`](../src/ImageViewer.Core/Navigation/FolderListing.cs)、[`FolderWatcher`](../src/ImageViewer.App/Filer/FolderWatcher.cs) | 上の「打ち切りと、古い結果を捨てる条件」。テストの `NavigationTests`・`WatcherTests`。manual-test の B2・C10・F2 |
+| フォルダの読み込み・移動・タブ | `MainForm.LoadFolderAsync`・`SwitchTabAsync`、[`FolderTabs`](../src/ImageViewer.App/Filer/FolderTabs.cs)、[`FolderLoader`](../src/ImageViewer.Core/Navigation/FolderLoader.cs)、[`FolderListing`](../src/ImageViewer.Core/Navigation/FolderListing.cs)、[`FolderWatcher`](../src/ImageViewer.App/Filer/FolderWatcher.cs) | 上の「打ち切りと、古い結果を捨てる条件」。テストの `NavigationTests`・`TabTests`・`WatcherTests`。manual-test の B2・C10・F2・F14〜F17 |
 | 画面の配色・部品 | [`Theming`](../src/ImageViewer.App/Theming)、[`Chrome`](../src/ImageViewer.App/Chrome)、`MainForm.ApplyTheme` | ライト / ダークの両方。表示スケール 150% など。manual-test の A3〜A5 |
 | 設定を足す | [`SettingsStore`](../src/ImageViewer.Core/Settings/SettingsStore.cs) の `AppSettings`、`ISettingsAccess` | 項目が無い・壊れた設定ファイルでも初期値で起動するか（既定値は null にして、使う側で決める）。[development.md](development.md) の「設定・保存データ」の表 |
 | フォルダジャンプ | [`JumpController`](../src/ImageViewer.App/Jump/JumpController.cs)、[`Core/Jump`](../src/ImageViewer.Core/Jump) | テストの `JumpTests`。manual-test の F1 |

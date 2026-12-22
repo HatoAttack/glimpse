@@ -1,5 +1,5 @@
 // アドレスバー: ふだんは今のフォルダをパンくず（クリックでその階層へ）で表示し、
-// 空いている所のクリック・Ctrl+L で入力に切り替える（枠なしの TextBox を出す）。入力中は青い枠
+// 空いている所のクリック・Ctrl+L で入力に切り替える（枠なしの TextBox を出す）。入力中は青い枠。右端にボタンを 1 つ置ける
 namespace ImageViewer.App.Chrome;
 
 public sealed class AddressBox : Control
@@ -9,22 +9,28 @@ public sealed class AddressBox : Control
     private Rectangle _ellipsis;
     private int _hover = -1;
 
+    private readonly IconButton _button;
+
     public TextBox TextBox { get; }
 
     /// <summary>パンくずの階層がクリックされた（そのフォルダのパス）</summary>
     public event EventHandler<string>? SegmentClicked;
 
-    public AddressBox(TextBox textBox)
+    /// <param name="button">右端に置くボタン（入力中も出しておく）</param>
+    public AddressBox(TextBox textBox, IconButton button)
     {
         SetStyle(ControlStyles.UserPaint | ControlStyles.AllPaintingInWmPaint | ControlStyles.OptimizedDoubleBuffer
                  | ControlStyles.SupportsTransparentBackColor | ControlStyles.ResizeRedraw, true);
         SetStyle(ControlStyles.Selectable, false);
         BackColor = Color.Transparent;
+        _button = button; // 部品を足すと OnLayout が呼ばれるので、先に入れておく
         TextBox = textBox;
         TextBox.BorderStyle = BorderStyle.None;
         TextBox.Dock = DockStyle.None;
         TextBox.Visible = false;
         Controls.Add(TextBox);
+        _button.Cursor = Cursors.Default; // 入力欄のカーソルを引き継がない
+        Controls.Add(_button);
         TextBox.GotFocus += (_, _) => Invalidate();
         // 入力をやめたらパンくずに戻す（候補の一覧をクリックしてフォーカスが移っただけなら入力を続ける）
         TextBox.LostFocus += (_, _) => BeginInvoke(() =>
@@ -78,12 +84,17 @@ public sealed class AddressBox : Control
 
     private bool Editing => TextBox.Visible;
 
+    /// <summary>右端のボタンを除いた、パンくず・入力に使える幅</summary>
+    private int ContentWidth => Math.Max(0, _button.Left);
+
     protected override void OnLayout(LayoutEventArgs levent)
     {
         base.OnLayout(levent);
         int pad = LogicalToDeviceUnits(10);
+        int inset = LogicalToDeviceUnits(2), size = Math.Max(0, Height - inset * 2);
+        _button.SetBounds(Width - inset - size, inset, size, size);
         int h = TextBox.PreferredHeight;
-        TextBox.SetBounds(pad, (Height - h) / 2, Math.Max(0, Width - pad * 2), h);
+        TextBox.SetBounds(pad, (Height - h) / 2, Math.Max(0, ContentWidth - pad * 2), h);
     }
 
     // ---- パンくず ----
@@ -114,7 +125,7 @@ public sealed class AddressBox : Control
         if (_path == null) return;
         var parts = Split(_path);
         int pad = LogicalToDeviceUnits(6), sep = LogicalToDeviceUnits(14), left = LogicalToDeviceUnits(4);
-        int available = Width - left * 2;
+        int available = ContentWidth - left * 2;
         var widths = parts.Select(p => TextRenderer.MeasureText(g, p.Label, Font, Size.Empty, Flags).Width + pad * 2).ToList();
         int first = 0;
         int ellipsisWidth = TextRenderer.MeasureText(g, "…", Font, Size.Empty, Flags).Width + pad * 2 + sep;
@@ -168,12 +179,12 @@ public sealed class AddressBox : Control
             if (!last) Icons.Forward(g, new RectangleF(bounds.Right + 2, (Height - chevron) / 2f, chevron, chevron), p.TextMuted);
         }
 
-        // 空いていれば右端に操作の案内
+        // 空いていれば右側（ボタンの手前）に操作の案内
         const string hint = "Ctrl+L で移動・コマンド";
         int hintWidth = TextRenderer.MeasureText(g, hint, Font, Size.Empty, Flags).Width;
         int end = _segments.Count > 0 ? _segments[^1].Bounds.Right : 0;
-        if (Width - end > hintWidth + LogicalToDeviceUnits(48))
-            TextRenderer.DrawText(g, hint, Font, new Rectangle(Width - hintWidth - LogicalToDeviceUnits(10), 0, hintWidth, Height), p.TextMuted, Flags);
+        if (ContentWidth - end > hintWidth + LogicalToDeviceUnits(48))
+            TextRenderer.DrawText(g, hint, Font, new Rectangle(ContentWidth - hintWidth - LogicalToDeviceUnits(10), 0, hintWidth, Height), p.TextMuted, Flags);
     }
 
     private int SegmentAt(Point pt) => _segments.FindIndex(s => s.Bounds.Contains(pt));
