@@ -18,17 +18,18 @@ public sealed class ExternalAppsDialog : ThemedForm
     private readonly TextBox _path = new() { Dock = DockStyle.Fill, ReadOnly = true, AccessibleName = "場所" };
     private readonly TextBox _arguments = new() { Dock = DockStyle.Fill, AccessibleName = "引数" };
     private readonly ContextMenuStrip _addMenu = new();
-    private readonly Func<IReadOnlyList<ExternalApp>> _findApps;
-    private IReadOnlyList<ExternalApp>? _candidates;
+    private readonly Func<IReadOnlyList<ExternalApp>> _findApps, _findStoreApps;
+    private IReadOnlyList<ExternalApp>? _candidates, _storeCandidates;
     private bool _updating;
 
     /// <summary>登録したアプリ（並び順）</summary>
     public IReadOnlyList<ExternalApp> Apps => ExternalApps.Normalize(_apps);
 
-    public ExternalAppsDialog(IReadOnlyList<ExternalApp> apps, Func<IReadOnlyList<ExternalApp>> findApps)
+    public ExternalAppsDialog(IReadOnlyList<ExternalApp> apps, Func<IReadOnlyList<ExternalApp>> findApps, Func<IReadOnlyList<ExternalApp>> findStoreApps)
     {
         _apps = apps.ToList();
         _findApps = findApps;
+        _findStoreApps = findStoreApps;
         Text = "外部アプリの登録";
         Font = new Font("Yu Gothic UI", 9F);
         StartPosition = FormStartPosition.CenterParent;
@@ -106,24 +107,41 @@ public sealed class ExternalAppsDialog : ThemedForm
         base.Dispose(disposing);
     }
 
-    /// <summary>追加 ▾: 見つかったアプリ（登録済みは除く）と、exe を選ぶ</summary>
+    /// <summary>追加 ▾: 見つかったアプリ（登録済みは除く）と、ストアのアプリ・exe を選ぶ</summary>
     private void ShowAddMenu()
     {
-        if (_candidates == null)
-        {
-            UseWaitCursor = true;
-            try { _candidates = _findApps(); }
-            finally { UseWaitCursor = false; }
-        }
-        _addMenu.Items.Clear();
-        foreach (var app in _candidates.Where(c => !_apps.Any(a => string.Equals(a.Path, c.Path, StringComparison.OrdinalIgnoreCase))))
-            _addMenu.Items.Add(new ToolStripMenuItem(app.Name.Replace("&", "&&"), null, (_, _) => Add(app)) { ToolTipText = app.Path });
+        AddCandidates(_candidates ??= Search(_findApps));
         if (_addMenu.Items.Count > 0) _addMenu.Items.Add(new ToolStripSeparator());
+        // 調べるのに少し時間がかかるので、選ばれてから調べて、同じ場所に一覧を出し直す
+        _addMenu.Items.Add(new ToolStripMenuItem("Microsoft Store のアプリから選ぶ...", null, (_, _) => BeginInvoke(ShowStoreMenu)));
         _addMenu.Items.Add(new ToolStripMenuItem("ほかのアプリを選ぶ...", null, (_, _) =>
         {
             if (PickExe() is string exe) Add(new ExternalApp(DisplayName(exe), exe, ExternalApps.DefaultArguments(exe)));
         }));
         _addMenu.Show(_add, new Point(0, _add.Height));
+    }
+
+    private void ShowStoreMenu()
+    {
+        AddCandidates(_storeCandidates ??= Search(_findStoreApps));
+        if (_addMenu.Items.Count == 0) _addMenu.Items.Add(new ToolStripMenuItem("追加できるアプリはありません") { Enabled = false });
+        _addMenu.Show(_add, new Point(0, _add.Height));
+    }
+
+    /// <summary>メニューの中身を、まだ登録していない候補に入れ替える</summary>
+    private void AddCandidates(IReadOnlyList<ExternalApp> candidates)
+    {
+        _addMenu.Items.Clear();
+        foreach (var app in candidates.Where(c => !_apps.Any(a => string.Equals(a.Path, c.Path, StringComparison.OrdinalIgnoreCase))))
+            _addMenu.Items.Add(new ToolStripMenuItem(app.Name.Replace("&", "&&"), null, (_, _) => Add(app)) { ToolTipText = app.Path });
+    }
+
+    private static IReadOnlyList<ExternalApp> Search(Func<IReadOnlyList<ExternalApp>> find)
+    {
+        var previous = Cursor.Current;
+        Cursor.Current = Cursors.WaitCursor;
+        try { return find(); }
+        finally { Cursor.Current = previous; }
     }
 
     /// <summary>一覧の最後に加えて選ぶ</summary>

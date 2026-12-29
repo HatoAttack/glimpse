@@ -4,7 +4,7 @@ using ImageViewer.Core.Terminal;
 
 namespace ImageViewer.Core.External;
 
-/// <summary>登録した外部アプリ（表示名・exe のパス・引数。引数が空なら、画像のパスだけを渡す）</summary>
+/// <summary>登録した外部アプリ（表示名・exe のパスか StoreApps.ToPath の ID・引数。引数が空なら、画像のパスだけを渡す）</summary>
 public sealed record ExternalApp(string Name, string Path, string? Arguments = null);
 
 public static partial class ExternalApps
@@ -32,8 +32,9 @@ public static partial class ExternalApps
             .Take(Max).ToList();
 
     /// <summary>画像の渡し方が決まっているアプリの引数（知らないアプリは null = 画像のパスだけを渡す）</summary>
-    public static string? DefaultArguments(string exePath) =>
-        System.IO.Path.GetFileName(exePath).Equals("ShareX.exe", StringComparison.OrdinalIgnoreCase)
+    public static string? DefaultArguments(string path) =>
+        System.IO.Path.GetFileName(path).Equals("ShareX.exe", StringComparison.OrdinalIgnoreCase)
+        || StoreApps.IdOf(path)?.EndsWith("!ShareX", StringComparison.OrdinalIgnoreCase) == true // ストア版
             ? $"-ImageEditor {OneFile}" // 付けないと、画像エディターではなくアップロードになる
             : null;
 

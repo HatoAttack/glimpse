@@ -19,7 +19,7 @@ public sealed class OpenInAppCommand(IWin32Window owner, ExternalApp app) : Imag
 
     public override async Task ExecuteAsync(CommandContext context)
     {
-        if (!File.Exists(app.Path))
+        if (StoreApps.IdOf(app.Path) == null && !File.Exists(app.Path))
             throw new FileNotFoundException($"アプリが見つかりません（移動・削除された可能性があります）。\n「外部アプリの登録」で場所を選び直してください。\n\n{app.Path}");
 
         // ZIP の中の画像は、一時フォルダへ書き出したものを渡す（アプリで上書きしても ZIP の中は変わらない）
@@ -47,6 +47,11 @@ public sealed class OpenInAppCommand(IWin32Window owner, ExternalApp app) : Imag
 
     private void Start(string arguments)
     {
+        if (StoreApps.IdOf(app.Path) is string id)
+        {
+            StoreApps.Launch(id, arguments);
+            return;
+        }
         var info = new ProcessStartInfo(app.Path, arguments) { UseShellExecute = false, WorkingDirectory = Path.GetDirectoryName(app.Path) ?? "" };
         try
         {

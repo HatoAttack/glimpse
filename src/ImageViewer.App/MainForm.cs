@@ -1186,7 +1186,7 @@ public class MainForm : Form, ICommandHost, ISettingsAccess
 
     private void ShowExternalApps()
     {
-        using var dlg = new ExternalAppsDialog(ExternalApps.Normalize(_settings.ExternalApps), InstalledApps.FindImageApps);
+        using var dlg = new ExternalAppsDialog(ExternalApps.Normalize(_settings.ExternalApps), InstalledApps.FindImageApps, StoreApps.FindAll);
         if (dlg.ShowDialog(this) != DialogResult.OK) return;
         var apps = dlg.Apps;
         ((ISettingsAccess)this).UpdateSettings(s => s with { ExternalApps = apps.Count > 0 ? apps : null });
@@ -1216,7 +1216,7 @@ public class MainForm : Form, ICommandHost, ISettingsAccess
     private string? SingleTargetImage() =>
         !_inArchive && ImagesOnly(TargetPaths()) is { Count: 1 } images ? images[0] : null;
 
-    /// <summary>Windows の「プログラムから開く」を出す（登録していないアプリや、exe を選べないストアのアプリ用）</summary>
+    /// <summary>Windows の「プログラムから開く」を出す（登録していないアプリ用）</summary>
     private async void ChooseProgram()
     {
         if (SingleTargetImage() is not string path || !await ConfirmUnsavedAdjustAsync()) return;

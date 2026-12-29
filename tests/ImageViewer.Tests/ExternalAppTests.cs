@@ -34,6 +34,24 @@ static class ExternalAppTests
               && InstalledApps.StablePath(storeExe, _ => false) == null && InstalledApps.StablePath(@"C:\x.exe", _ => false) == @"C:\x.exe",
             "外部アプリ: ストアのアプリは、更新で変わらないエイリアスのパスにする（無ければ候補に出さない）");
 
+        // ---- ストアのアプリ ----
+        string shareX = StoreApps.ToPath("19568ShareX.ShareX_egrzcvs15399j!ShareX");
+        check(StoreApps.IdOf(shareX) == "19568ShareX.ShareX_egrzcvs15399j!ShareX" && StoreApps.IdOf(@"C:\x.exe") == null, "外部アプリ: ストアのアプリは ID で覚える");
+        check(ExternalApps.DefaultArguments(shareX) == "-ImageEditor {file}", "外部アプリ: ストア版の ShareX も画像エディターで開く");
+        Directory.CreateDirectory(dir);
+        string manifest = Path.Combine(dir, "AppxManifest.xml");
+        File.WriteAllText(manifest, """
+            <Package xmlns="http://schemas.microsoft.com/appx/manifest/foundation/windows10" xmlns:uap10="http://schemas.microsoft.com/appx/manifest/uap/windows10/10">
+              <Applications>
+                <Application Id="Desktop" EntryPoint="Windows.FullTrustApplication" />
+                <Application Id="Classic" uap10:RuntimeBehavior="packagedClassicApp" />
+                <Application Id="Uwp" EntryPoint="App.App" />
+              </Applications>
+            </Package>
+            """);
+        check(StoreApps.TakesArguments(manifest, "Desktop") && StoreApps.TakesArguments(manifest, "Classic") && !StoreApps.TakesArguments(manifest, "Uwp")
+              && !StoreApps.TakesArguments(Path.Combine(dir, "none.xml"), "Desktop"), "外部アプリ: 引数を受け取れるストアのアプリだけを候補にする");
+
         // ---- 設定 ----
         Directory.CreateDirectory(dir);
         string json = Path.Combine(dir, "settings.json");
@@ -56,6 +74,11 @@ static class ExternalAppTests
             {
                 var found = InstalledApps.FindImageApps();
                 check(found.All(a => File.Exists(a.Path) && a.Name.Length > 0), $"外部アプリ: Windows に登録されたアプリを候補に出せる（{found.Count} 件）");
+                var store = StoreApps.FindAll();
+                check(store.All(a => StoreApps.IdOf(a.Path) != null && a.Name.Length > 0), $"外部アプリ: ストアのアプリを候補に出せる（{store.Count} 件）");
+                bool failed = false;
+                try { StoreApps.Launch("Glimpse.None_0000000000000!App", ""); } catch (Exception) { failed = true; }
+                check(failed, "外部アプリ: 無くなったストアのアプリは、起動できないと知らせる");
                 DialogScenario(check);
                 LaunchScenario(check, dir);
             }
@@ -69,7 +92,7 @@ static class ExternalAppTests
 
     private static void DialogScenario(Action<bool, string> check)
     {
-        using var dlg = new ExternalAppsDialog(new[] { new ExternalApp("A", @"C:\a.exe"), new ExternalApp("B", @"C:\b.exe") }, () => Array.Empty<ExternalApp>());
+        using var dlg = new ExternalAppsDialog(new[] { new ExternalApp("A", @"C:\a.exe"), new ExternalApp("B", @"C:\b.exe") }, () => Array.Empty<ExternalApp>(), () => Array.Empty<ExternalApp>());
         dlg.StartPosition = FormStartPosition.Manual;
         dlg.Location = new Point(-4000, -4000);
         dlg.Show();
