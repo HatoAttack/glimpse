@@ -10,6 +10,7 @@ using ImageViewer.App.Viewer;
 using ImageViewer.Core.Archives;
 using ImageViewer.Core.Commands;
 using ImageViewer.Core.Editing;
+using ImageViewer.Core.External;
 using ImageViewer.Core.Imaging;
 using ImageViewer.Core.Jump;
 using ImageViewer.Core.Navigation;
@@ -123,6 +124,11 @@ public class MainForm : Form, ICommandHost, ISettingsAccess
     private readonly ToolStripMenuItem _removeFavoriteItem = new("今のフォルダをお気に入りから外す(&R)");
     // 「PowerShell の開き方」の選択肢
     private readonly List<(ToolStripMenuItem Item, TerminalKind Kind)> _terminalItems = new();
+
+    // 「外部アプリで開く」（☰ → 画像・右クリック・フッターの ⋯。中身は BuildExternalAppMenus で作り直す）
+    private readonly List<ToolStripMenuItem> _externalMenus = new();
+    private readonly List<(ToolStripMenuItem Item, IImageCommand? Command)> _externalItems = new();
+    private IReadOnlyList<OpenInAppCommand> _externalCommands = Array.Empty<OpenInAppCommand>();
 
     // お気に入りを開くたびに増やす（あるかどうかを確かめている間に、別のフォルダを選んだら開かない）
     private int _favoriteOpenVersion;
@@ -265,6 +271,7 @@ public class MainForm : Form, ICommandHost, ISettingsAccess
         _split.SplitterDistance = LogicalToDeviceUnits(220);
         _split.Panel1Collapsed = !(_settings.SidebarVisible ?? true);
         BuildContextMenu();
+        BuildExternalAppMenus();
         SetUpMenuKeys();
         ApplyTheme();
         Theme.Changed += OnThemeChanged;
@@ -816,7 +823,7 @@ public class MainForm : Form, ICommandHost, ISettingsAccess
     {
         foreach (var (button, tip) in new[]
                  {
-                     (_menuButton, "メニュー (Alt)"), (_sidebarButton, "サイドバーの表示 / 非表示"),
+                     (_menuButton, "メニュー (Alt)"), (_sidebarButton, "サイドバーの表示 / 非表示 (Ctrl+Shift+B)"),
                      (_backButton, "戻る (Alt+←)"), (_forwardButton, "進む (Alt+→)"), (_upButton, "上のフォルダへ (Alt+↑ / Backspace)"),
                      (_sortButton, "並び順"), (_inspectorButton, "詳細パネル (Ctrl+I)"),
                      (_terminalButton, "今のフォルダを PowerShell で開く (Ctrl+T)"),
@@ -1123,14 +1130,124 @@ public class MainForm : Form, ICommandHost, ISettingsAccess
         await LoadFolderAsync(folder);
     }
 
-    /// <summary>Ctrl+1〜9（テンキーも）なら、開くお気に入りの番号（0 から）</summary>
-    private static int? FavoriteShortcutIndex(Keys keyData)
+    /// <summary>
+    /// 修飾キー＋1〜9 なら、その番号（0 から）。Ctrl はお気に入り、Alt は外部アプリ。
+    /// テンキーは Ctrl だけ（Alt＋テンキーは Windows の文字コード入力に使う）
+    /// </summary>
+    private static int? NumberShortcutIndex(Keys keyData, Keys modifier)
     {
-        if ((keyData & Keys.Modifiers) != Keys.Control) return null;
+        if ((keyData & Keys.Modifiers) != modifier) return null;
         var key = keyData & Keys.KeyCode;
         if (key is >= Keys.D1 and <= Keys.D9) return key - Keys.D1;
-        if (key is >= Keys.NumPad1 and <= Keys.NumPad9) return key - Keys.NumPad1;
+        if (modifier == Keys.Control && key is >= Keys.NumPad1 and <= Keys.NumPad9) return key - Keys.NumPad1;
         return null;
+    }
+
+    // ---- 外部アプリ ----
+
+    /// <summary>「外部アプリで開く」のメニューを 1 つ作る（中身は BuildExternalAppMenus が入れる）</summary>
+    private ToolStripMenuItem ExternalAppsMenu(string text)
+    {
+        var menu = new ToolStripMenuItem(text);
+        _externalMenus.Add(menu);
+        return menu;
+    }
+
+    /// <summary>登録したアプリ（先頭から 9 つは Alt+1〜9）・プログラムから開く・登録 を、「外部アプリで開く」のメニューすべてに入れ直す</summary>
+    private void BuildExternalAppMenus()
+    {
+        var apps = ExternalApps.Normalize(_settings.ExternalApps);
+        _externalCommands = apps.Select(a => new OpenInAppCommand(this, a)).ToList();
+        _externalItems.Clear();
+        foreach (var menu in _externalMenus)
+        {
+            menu.DropDownItems.Clear();
+            for (int i = 0; i < apps.Count; i++)
+            {
+                var cmd = _externalCommands[i];
+                string label = apps[i].Name.Replace("&", "&&"); // & をアクセスキーの印にしない
+                bool shortcut = i < ExternalApps.ShortcutCount;
+                var item = new ToolStripMenuItem(shortcut ? $"&{i + 1}  {label}" : label, null, async (_, _) => await OpenInAppAsync(cmd))
+                {
+                    ShortcutKeyDisplayString = shortcut ? $"Alt+{i + 1}" : null,
+                    ToolTipText = apps[i].Path,
+                };
+                menu.DropDownItems.Add(item);
+                _externalItems.Add((item, cmd));
+            }
+            if (apps.Count > 0) menu.DropDownItems.Add(new ToolStripSeparator());
+            var choose = new ToolStripMenuItem("プログラムから開く(&W)...", null, (_, _) => ChooseProgram());
+            menu.DropDownItems.Add(choose);
+            _externalItems.Add((choose, null));
+            menu.DropDownItems.Add(new ToolStripMenuItem("外部アプリの登録(&R)...", null, (_, _) => ShowExternalApps()));
+        }
+        UpdateCommandEnabled();
+    }
+
+    private void ShowExternalApps()
+    {
+        using var dlg = new ExternalAppsDialog(ExternalApps.Normalize(_settings.ExternalApps), InstalledApps.FindImageApps, StoreApps.FindAll);
+        if (dlg.ShowDialog(this) != DialogResult.OK) return;
+        var apps = dlg.Apps;
+        ((ISettingsAccess)this).UpdateSettings(s => s with { ExternalApps = apps.Count > 0 ? apps : null });
+        BuildExternalAppMenus();
+    }
+
+    /// <summary>
+    /// ほかのアプリへ渡す前に、保存していない補正があれば保存するか聞く（アプリが開くのは保存済みのファイルなので）。やめたら null。
+    /// RAW など上書きできない形式は別の JPG に保存するので、元の画像の代わりにその JPG を渡す
+    /// </summary>
+    private async Task<IReadOnlyList<string>?> SaveBeforeOpenAsync(IReadOnlyList<string> paths)
+    {
+        if (!_quickLook.HasUnsavedAdjust) return paths;
+        (string Source, string Target)? saved = null;
+        if (!await _quickLook.ConfirmLeaveAsync((source, target) => saved = (source, target))) return null;
+        return saved is not { } s ? paths
+            : paths.Select(p => string.Equals(p, s.Source, StringComparison.OrdinalIgnoreCase) ? s.Target : p)
+                .Distinct(StringComparer.OrdinalIgnoreCase).ToList();
+    }
+
+    /// <summary>対象の画像を外部アプリで開く</summary>
+    private async Task OpenInAppAsync(OpenInAppCommand cmd)
+    {
+        var paths = TargetPaths(); // 保存すると一覧を読み直すので、対象は聞く前に決める
+        if (CanRun(cmd, paths) && await SaveBeforeOpenAsync(PathsFor(cmd, paths)) is { } ready) await RunCommandAsync(cmd, ready);
+    }
+
+    /// <summary>Alt+1〜9: 登録した順のアプリで開く</summary>
+    private void OpenInAppByNumber(int index)
+    {
+        if (index >= _externalCommands.Count)
+            Notify(_externalCommands.Count == 0
+                ? "外部アプリはまだ登録されていません（☰ → 画像 → 外部アプリで開く → 外部アプリの登録）"
+                : $"外部アプリの {index + 1} 番目はまだありません（今は {_externalCommands.Count} 件）");
+        else if (!CanRun(_externalCommands[index], TargetPaths()))
+            Notify("外部アプリで開く画像を選んでください");
+        else
+            _ = OpenInAppAsync(_externalCommands[index]);
+    }
+
+    /// <summary>「プログラムから開く」に渡す画像（ちょうど 1 枚のときだけ。ZIP の中は渡せない）</summary>
+    private string? SingleTargetImage() =>
+        !_inArchive && ImagesOnly(TargetPaths()) is { Count: 1 } images ? images[0] : null;
+
+    /// <summary>Windows の「プログラムから開く」を出す（登録していないアプリ用）</summary>
+    private async void ChooseProgram()
+    {
+        if (SingleTargetImage() is not string image || await SaveBeforeOpenAsync(new[] { image }) is not [var path]) return;
+        const int ErrorCancelled = 1223;
+        try
+        {
+            System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo(path) { UseShellExecute = true, Verb = "openas" })?.Dispose();
+        }
+        catch (System.ComponentModel.Win32Exception ex) when (ex.NativeErrorCode == ErrorCancelled)
+        {
+            // 選ばずに閉じた
+        }
+        catch (Exception ex) when (ex is System.ComponentModel.Win32Exception or InvalidOperationException or IOException)
+        {
+            Notify($"開けませんでした: {Path.GetFileName(path)}（{ex.Message}）");
+        }
     }
 
     /// <summary>フォルダツリーの右クリックメニュー（お気に入りの追加・外す・並べ替えと、PowerShell で開く）</summary>
@@ -1320,13 +1437,19 @@ public class MainForm : Form, ICommandHost, ISettingsAccess
             return true;
         }
         // Ctrl+1〜9: お気に入りの 1〜9 番目を開く（並びが変わるので、メニューの項目ではなくここで振り分ける）
-        if (FavoriteShortcutIndex(keyData) is int n)
+        if (NumberShortcutIndex(keyData, Keys.Control) is int n)
         {
             var favorites = Favorites;
             if (n < favorites.Count) _ = OpenFavoriteAsync(favorites[n]);
             else Notify(favorites.Count == 0
                 ? "お気に入りはまだありません（☰ → 移動 → お気に入り、またはフォルダツリーの右クリックで追加）"
                 : $"お気に入りの {n + 1} 番目はまだありません（今は {favorites.Count} 件）");
+            return true;
+        }
+        // Alt+1〜9: 登録した外部アプリで開く（登録を変えると中身が変わるので、これもここで振り分ける）
+        if (NumberShortcutIndex(keyData, Keys.Alt) is int app)
+        {
+            OpenInAppByNumber(app);
             return true;
         }
         if (_menuShortcuts.TryGetValue(keyData, out var item))
@@ -1395,6 +1518,7 @@ public class MainForm : Form, ICommandHost, ISettingsAccess
         // ⋯: ボタンに出していない操作
         foreach (var id in new[] { "edit.cut", "edit.copy", "file.copyTo", "file.copyPaths", "file.revealInExplorer" })
             if (_registry.Find(id) is { } cmd) _moreMenu.Items.Add(CreateCommandItem(cmd, withShortcut: false));
+        _moreMenu.Items.Add(ExternalAppsMenu("外部アプリで開く"));
         _moreMenu.Items.Add(new ToolStripSeparator());
         _moreMenu.Items.Add(new ToolStripMenuItem("チェックを付ける", null, (_, _) => _grid.SetMarkOnSelected(true)) { ShortcutKeyDisplayString = "Shift+¥" });
         _moreMenu.Items.Add(new ToolStripMenuItem("チェックを外す", null, (_, _) => _grid.SetMarkOnSelected(false)));
@@ -1600,6 +1724,7 @@ public class MainForm : Form, ICommandHost, ISettingsAccess
 
     private void SetSidebarVisible(bool visible)
     {
+        if (!visible && _tree.ContainsFocus) _grid.Focus(); // 隠れたツリーにフォーカスを残さない
         _split.Panel1Collapsed = !visible;
         _sidebarItem.Checked = visible;
         ((ISettingsAccess)this).UpdateSettings(s => s with { SidebarVisible = visible ? null : false });
@@ -1737,6 +1862,7 @@ public class MainForm : Form, ICommandHost, ISettingsAccess
         if (imageMenu != null)
         {
             imageMenu.DropDownItems.Add(new ToolStripSeparator());
+            imageMenu.DropDownItems.Add(ExternalAppsMenu("外部アプリで開く(&X)"));
             imageMenu.DropDownItems.Add(new ToolStripMenuItem("保存の画質(&Q)...", null, (_, _) => ShowSaveQuality()));
         }
 
@@ -1815,7 +1941,7 @@ public class MainForm : Form, ICommandHost, ISettingsAccess
         AddSortItems(viewMenu.DropDownItems);
         viewMenu.DropDownItems.Add(new ToolStripSeparator());
         _sidebarItem = new ToolStripMenuItem("サイドバー(&B)", null, (_, _) => SetSidebarVisible(_split.Panel1Collapsed))
-            { Checked = _settings.SidebarVisible ?? true };
+            { Checked = _settings.SidebarVisible ?? true, ShortcutKeys = Keys.Control | Keys.Shift | Keys.B };
         viewMenu.DropDownItems.Add(_sidebarItem);
         _inspectorItem = new ToolStripMenuItem("詳細パネル(&I)", null, (_, _) => ToggleDetails())
             { Checked = _settings.InspectorVisible ?? true, ShortcutKeys = Keys.Control | Keys.I };
@@ -1965,6 +2091,8 @@ public class MainForm : Form, ICommandHost, ISettingsAccess
             { ShortcutKeyDisplayString = "Ctrl+¥" });
         _contextMenu.Items.Add(checkMenu);
 
+        _contextMenu.Items.Add(ExternalAppsMenu("外部アプリで開く"));
+
         string[] hidden = { "image.resizeQuick", "file.copyTo" };
         string[] rotateIds = { "image.rotateRight", "image.rotateLeft", "image.rotate180" };
         var rotateMenu = new ToolStripMenuItem("回転");
@@ -2044,6 +2172,8 @@ public class MainForm : Form, ICommandHost, ISettingsAccess
             item.Enabled = CanRun(cmd, paths);
         foreach (var (button, cmd) in _actionButtons)
             button.Enabled = CanRun(cmd, paths);
+        foreach (var (item, cmd) in _externalItems)
+            item.Enabled = cmd != null ? CanRun(cmd, paths) : SingleTargetImage() != null;
         if (_rotateButton != null) _rotateButton.Enabled = _rotateMenu.Items.Cast<ToolStripItem>().Any(i => i.Enabled);
         foreach (var item in _manyTabsItems) item.Enabled = _tabs.Items.Count > 1;
         bool oneFolder = SelectedSingleFolder() != null && !_inArchive;
@@ -2087,8 +2217,11 @@ public class MainForm : Form, ICommandHost, ISettingsAccess
     private async Task ExecuteAsync(IImageCommand cmd)
     {
         var paths = TargetPaths();
-        if (!CanRun(cmd, paths)) return;
-        paths = PathsFor(cmd, paths);
+        if (CanRun(cmd, paths)) await RunCommandAsync(cmd, PathsFor(cmd, paths));
+    }
+
+    private async Task RunCommandAsync(IImageCommand cmd, IReadOnlyList<string> paths)
+    {
         try
         {
             await cmd.ExecuteAsync(new CommandContext(paths, this));

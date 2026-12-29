@@ -5,6 +5,8 @@ using ImageViewer.App;
 using ImageViewer.Core.Commands;
 using ImageViewer.Core.Imaging;
 
+if (ExternalAppTests.Echo(args)) return 0; // 外部アプリの起動の確認で、自分自身を起動したとき
+
 Console.OutputEncoding = Encoding.UTF8;
 bool failed = false;
 
@@ -135,6 +137,10 @@ Directory.Delete(dir, true);
 
 // ---- PowerShell で開く ----
 TerminalTests.Run(Check, dir);
+Directory.Delete(dir, true);
+
+// ---- 外部アプリで開く ----
+ExternalAppTests.Run(Check, dir);
 Directory.Delete(dir, true);
 
 // ---- ZIP の中を見る ----

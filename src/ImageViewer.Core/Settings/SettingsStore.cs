@@ -15,6 +15,9 @@ public sealed record AppSettings
     /// <summary>「PowerShell で開く」で使うもの（"powershell" / "wt"。null は既定 = PowerShell 7、無ければ Windows PowerShell）</summary>
     public string? Terminal { get; init; }
 
+    /// <summary>画像を開く外部アプリ（登録した順。先頭から 9 つは Alt+1〜9。最大 External.ExternalApps.Max 件。null ならまだ無い）</summary>
+    public IReadOnlyList<External.ExternalApp>? ExternalApps { get; init; }
+
     /// <summary>起動時にホームではなく前回終了したときのフォルダを開く（null は既定 = ホームを開く）</summary>
     public bool? OpenLastFolder { get; init; }
 
