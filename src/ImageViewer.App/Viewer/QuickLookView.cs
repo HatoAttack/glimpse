@@ -1092,7 +1092,8 @@ public sealed class QuickLookView : Control
     /// 保存していない補正があれば、保存するか聞く。今の画像から離れてよければ true（捨てたときは値を戻してある）。
     /// 本体もウィンドウを閉じる前に呼ぶ
     /// </summary>
-    public async Task<bool> ConfirmLeaveAsync()
+    /// <param name="saved">保存したら、元のファイルと書いたファイルを渡して呼ぶ（書き出せない形式では、別の JPG になる）</param>
+    public async Task<bool> ConfirmLeaveAsync(Action<string, string>? saved = null)
     {
         if (!HasUnsavedAdjust) return true;
         if (Adjust.Saving) return false; // 保存が終わるまでは離れない
@@ -1106,7 +1107,7 @@ public sealed class QuickLookView : Control
             Invalidate();
             return true;
         }
-        return await SaveAdjustAsync();
+        return await SaveAdjustAsync(saved: saved);
     }
 
     /// <summary>
@@ -1162,7 +1163,7 @@ public sealed class QuickLookView : Control
     /// saveAs を渡したら、そこへ書く（元のファイルはそのまま。あれば置き換える。ダイアログで確かめてある）。
     /// 撮影情報（EXIF）を残せない画像は、先に確かめる。保存できたら true
     /// </summary>
-    private async Task<bool> SaveAdjustAsync(string? saveAs = null)
+    private async Task<bool> SaveAdjustAsync(string? saveAs = null, Action<string, string>? saved = null)
     {
         if (!HasUnsavedAdjust || Adjust.Saving || _index < 0) return false;
         string source = _items[_index].FullName;
@@ -1223,6 +1224,7 @@ public sealed class QuickLookView : Control
             Invalidate();
         }
         ShowNotice(target == source ? "補正して上書きしました" : $"補正して {Path.GetFileName(target)} に保存しました");
+        saved?.Invoke(source, target);
         ImageAdjusted?.Invoke(this, target);
         return true;
     }

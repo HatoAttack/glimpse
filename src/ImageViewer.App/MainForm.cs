@@ -1193,10 +1193,25 @@ public class MainForm : Form, ICommandHost, ISettingsAccess
         BuildExternalAppMenus();
     }
 
-    /// <summary>対象の画像を外部アプリで開く。保存していない補正があれば先に聞く（アプリが開くのは保存済みのファイルなので）</summary>
+    /// <summary>
+    /// ほかのアプリへ渡す前に、保存していない補正があれば保存するか聞く（アプリが開くのは保存済みのファイルなので）。やめたら null。
+    /// RAW など上書きできない形式は別の JPG に保存するので、元の画像の代わりにその JPG を渡す
+    /// </summary>
+    private async Task<IReadOnlyList<string>?> SaveBeforeOpenAsync(IReadOnlyList<string> paths)
+    {
+        if (!_quickLook.HasUnsavedAdjust) return paths;
+        (string Source, string Target)? saved = null;
+        if (!await _quickLook.ConfirmLeaveAsync((source, target) => saved = (source, target))) return null;
+        return saved is not { } s ? paths
+            : paths.Select(p => string.Equals(p, s.Source, StringComparison.OrdinalIgnoreCase) ? s.Target : p)
+                .Distinct(StringComparer.OrdinalIgnoreCase).ToList();
+    }
+
+    /// <summary>対象の画像を外部アプリで開く</summary>
     private async Task OpenInAppAsync(OpenInAppCommand cmd)
     {
-        if (CanRun(cmd, TargetPaths()) && await ConfirmUnsavedAdjustAsync()) await ExecuteAsync(cmd);
+        var paths = TargetPaths(); // 保存すると一覧を読み直すので、対象は聞く前に決める
+        if (CanRun(cmd, paths) && await SaveBeforeOpenAsync(PathsFor(cmd, paths)) is { } ready) await RunCommandAsync(cmd, ready);
     }
 
     /// <summary>Alt+1〜9: 登録した順のアプリで開く</summary>
@@ -1219,7 +1234,7 @@ public class MainForm : Form, ICommandHost, ISettingsAccess
     /// <summary>Windows の「プログラムから開く」を出す（登録していないアプリ用）</summary>
     private async void ChooseProgram()
     {
-        if (SingleTargetImage() is not string path || !await ConfirmUnsavedAdjustAsync()) return;
+        if (SingleTargetImage() is not string image || await SaveBeforeOpenAsync(new[] { image }) is not [var path]) return;
         const int ErrorCancelled = 1223;
         try
         {
@@ -2202,8 +2217,11 @@ public class MainForm : Form, ICommandHost, ISettingsAccess
     private async Task ExecuteAsync(IImageCommand cmd)
     {
         var paths = TargetPaths();
-        if (!CanRun(cmd, paths)) return;
-        paths = PathsFor(cmd, paths);
+        if (CanRun(cmd, paths)) await RunCommandAsync(cmd, PathsFor(cmd, paths));
+    }
+
+    private async Task RunCommandAsync(IImageCommand cmd, IReadOnlyList<string> paths)
+    {
         try
         {
             await cmd.ExecuteAsync(new CommandContext(paths, this));
